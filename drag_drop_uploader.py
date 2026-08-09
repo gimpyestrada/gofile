@@ -1850,9 +1850,9 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
 
             # Gofile row
             self.gofile_enabled = tk.BooleanVar(value=True)
-            
+
             self.gofile_status_frame = ttk.Frame(self.link_frame)
-            self.gofile_status_frame.grid(row=0, column=0, sticky=tk.W, padx=(0, 5))
+            self.gofile_status_frame.grid(row=2, column=0, sticky=tk.W, padx=(0, 5), pady=(5, 0))
             gofile_status_frame = self.gofile_status_frame
             
             self.gofile_status_indicator = ttk.Label(gofile_status_frame, text="⟳",
@@ -1865,11 +1865,11 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             self._create_host_progress_bar('gofile', gofile_status_frame)
             
             self.gofile_link_entry = ttk.Entry(self.link_frame, font=('Arial', 9))
-            self.gofile_link_entry.grid(row=0, column=1, sticky=(tk.W, tk.E), padx=(0, 5))
+            self.gofile_link_entry.grid(row=2, column=1, sticky=(tk.W, tk.E), padx=(0, 5), pady=(5, 0))
             self.link_entry = self.gofile_link_entry  # Backward compatibility
 
             self.gofile_buttons_frame = ttk.Frame(self.link_frame)
-            self.gofile_buttons_frame.grid(row=0, column=2)
+            self.gofile_buttons_frame.grid(row=2, column=2, pady=(5, 0))
             gofile_buttons = self.gofile_buttons_frame
 
             gofile_copy_btn = ttk.Button(gofile_buttons, text="Copy", 
@@ -1923,7 +1923,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             self.pixeldrain_enabled = tk.BooleanVar(value=False)
             
             self.pixeldrain_status_frame = ttk.Frame(self.link_frame)
-            self.pixeldrain_status_frame.grid(row=2, column=0, sticky=tk.W, padx=(0, 5), pady=(5, 0))
+            self.pixeldrain_status_frame.grid(row=3, column=0, sticky=tk.W, padx=(0, 5), pady=(5, 0))
             pixeldrain_status_frame = self.pixeldrain_status_frame
             
             self.pixeldrain_status_indicator = ttk.Label(pixeldrain_status_frame, text="⟳",
@@ -1936,10 +1936,10 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             self._create_host_progress_bar('pixeldrain', pixeldrain_status_frame)
 
             self.pixeldrain_link_entry = ttk.Entry(self.link_frame, font=('Arial', 9))
-            self.pixeldrain_link_entry.grid(row=2, column=1, sticky=(tk.W, tk.E), padx=(0, 5), pady=(5, 0))
+            self.pixeldrain_link_entry.grid(row=3, column=1, sticky=(tk.W, tk.E), padx=(0, 5), pady=(5, 0))
 
             self.pixeldrain_buttons_frame = ttk.Frame(self.link_frame)
-            self.pixeldrain_buttons_frame.grid(row=2, column=2, pady=(5, 0))
+            self.pixeldrain_buttons_frame.grid(row=3, column=2, pady=(5, 0))
             pixeldrain_buttons = self.pixeldrain_buttons_frame
 
             pixeldrain_copy_btn = ttk.Button(pixeldrain_buttons, text="Copy", 
@@ -1958,7 +1958,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             self.apkadmin_enabled = tk.BooleanVar(value=False)
 
             self.apkadmin_status_frame = ttk.Frame(self.link_frame)
-            self.apkadmin_status_frame.grid(row=3, column=0, sticky=tk.W, padx=(0, 5), pady=(5, 0))
+            self.apkadmin_status_frame.grid(row=0, column=0, sticky=tk.W, padx=(0, 5))
             apkadmin_status_frame = self.apkadmin_status_frame
 
             self.apkadmin_status_indicator = ttk.Label(apkadmin_status_frame, text="⏳",
@@ -1973,10 +1973,10 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             self._create_host_progress_bar('apkadmin', apkadmin_status_frame)
 
             self.apkadmin_link_entry = ttk.Entry(self.link_frame, font=('Arial', 9))
-            self.apkadmin_link_entry.grid(row=3, column=1, sticky=(tk.W, tk.E), padx=(0, 5), pady=(5, 0))
+            self.apkadmin_link_entry.grid(row=0, column=1, sticky=(tk.W, tk.E), padx=(0, 5))
 
             self.apkadmin_buttons_frame = ttk.Frame(self.link_frame)
-            self.apkadmin_buttons_frame.grid(row=3, column=2, pady=(5, 0))
+            self.apkadmin_buttons_frame.grid(row=0, column=2)
             apkadmin_buttons = self.apkadmin_buttons_frame
 
             apkadmin_copy_btn = ttk.Button(apkadmin_buttons, text="Copy",
