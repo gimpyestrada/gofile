@@ -1476,7 +1476,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
                     next_file = self.upload_queue.popleft()
 
                 if not batch_cleared and self.root:
-                    self.root.after(0, self.clear_all)
+                    self._run_on_gui_thread(self.clear_all)
                     batch_cleared = True
 
                 processed_files += 1
