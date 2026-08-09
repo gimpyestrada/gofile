@@ -1552,8 +1552,9 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
         except (RuntimeError, KeyError, ValueError, OSError, IOError) as e:
             self.log(f"Initialization error: {e}", "ERROR")
             self.update_status("Error - Check credentials")
+            err_msg = str(e)
             self._run_on_gui_thread(lambda: messagebox.showerror(
-                "Connection Error", f"Failed to initialize:\n{e}"))
+                "Connection Error", f"Failed to initialize:\n{err_msg}"))
 
     def copy_link(self, host: str = "gofile") -> None:
         """
