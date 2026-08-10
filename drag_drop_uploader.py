@@ -511,20 +511,20 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
         if not self.log_frame or not self.link_frame:
             return
         
-        # Get enabled hosts in order
+        # Get enabled hosts in order (alphabetical)
         enabled_hosts = []
-        if self.gofile_enabled.get():
-            enabled_hosts.append(('gofile', self.gofile_log_label, self.gofile_log_text, 
-                                 self.gofile_status_frame, self.gofile_link_entry))
-        if self.buzzheavier_enabled.get():
-            enabled_hosts.append(('buzzheavier', self.buzzheavier_log_label, self.buzzheavier_log_text,
-                                 self.buzzheavier_status_frame, self.buzzheavier_link_entry))
-        if self.pixeldrain_enabled.get():
-            enabled_hosts.append(('pixeldrain', self.pixeldrain_log_label, self.pixeldrain_log_text,
-                                 self.pixeldrain_status_frame, self.pixeldrain_link_entry))
         if self.apkadmin_enabled and self.apkadmin_enabled.get():
             enabled_hosts.append(('apkadmin', self.apkadmin_log_label, self.apkadmin_log_text,
                                  self.apkadmin_status_frame, self.apkadmin_link_entry))
+        if self.buzzheavier_enabled.get():
+            enabled_hosts.append(('buzzheavier', self.buzzheavier_log_label, self.buzzheavier_log_text,
+                                 self.buzzheavier_status_frame, self.buzzheavier_link_entry))
+        if self.gofile_enabled.get():
+            enabled_hosts.append(('gofile', self.gofile_log_label, self.gofile_log_text,
+                                 self.gofile_status_frame, self.gofile_link_entry))
+        if self.pixeldrain_enabled.get():
+            enabled_hosts.append(('pixeldrain', self.pixeldrain_log_label, self.pixeldrain_log_text,
+                                 self.pixeldrain_status_frame, self.pixeldrain_link_entry))
         
         # Hide all log widgets
         if self.gofile_log_label:
