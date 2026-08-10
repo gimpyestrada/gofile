@@ -2,6 +2,6 @@
 # unpinned dependency would silently change what gets bundled.
 requests==2.32.5
 requests-toolbelt==1.0.0
-tkinterdnd2==0.4.3
+tkinterdnd2==0.6.2
 pystray==0.19.5
 Pillow==12.1.1

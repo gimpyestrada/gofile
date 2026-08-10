@@ -12,7 +12,9 @@ a = Analysis(
     # imported modules in the PYZ archive.
     datas=[('upload_cloud_file_icon_181534.ico', '.')],
     hiddenimports=[],
-    hookspath=[],
+    # Local hook overrides the stock hook-tkinterdnd2.py, which doesn't know
+    # about the separate Tcl 9 binaries tkinterdnd2 >= 0.5 ships.
+    hookspath=['pyinstaller_hooks'],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[],
