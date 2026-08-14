@@ -222,13 +222,15 @@ class GofileAPI:
 
     def create_folder(self,
                       parent_folder_id: str,
-                      folder_name: Optional[str] = None) -> Dict[str, Any]:
+                      folder_name: Optional[str] = None,
+                      public: Optional[bool] = None) -> Dict[str, Any]:
         """
         Create a new folder.
 
         Args:
             parent_folder_id: ID of the parent folder
             folder_name: Name for the new folder (optional, auto-generated if not provided)
+            public: Shareable by link. Omit to inherit the parent's setting.
 
         Returns:
             Dictionary containing the new folder information
@@ -238,6 +240,8 @@ class GofileAPI:
         payload = {'parentFolderId': parent_folder_id}
         if folder_name:
             payload['folderName'] = folder_name
+        if public is not None:
+            payload['public'] = public
 
         response = self.session.post(url, json=payload, timeout=self.timeout)
         return self._handle_response(response)
@@ -245,21 +249,36 @@ class GofileAPI:
     def get_content(self,
                     content_id: str,
                     password: Optional[str] = None,
-                    is_hashed: bool = False) -> Dict[str, Any]:
+                    is_hashed: bool = False,
+                    page: Optional[int] = None,
+                    page_size: Optional[int] = None,
+                    sort_field: Optional[str] = None,
+                    sort_direction: Optional[int] = None,
+                    content_filter: Optional[str] = None,
+                    max_depth: Optional[int] = None) -> Dict[str, Any]:
         """
         Get detailed information about a folder and its contents.
 
+        Accepts a content UUID or a share code (8-character on new content,
+        6-character legacy). Premium-only for API access to listings.
+
         Args:
-            content_id: ID of the folder
+            content_id: UUID or share code of the folder (or file)
             password: Password for protected content (optional)
             is_hashed: Set True when password is already a SHA-256 hex digest.
                 Defaults to False, so a plain password is hashed here.
+            page: Page number, starting at 1 (optional)
+            page_size: Items per page (optional)
+            sort_field: 'createTime' (default), 'name', 'size', 'downloads'
+                or 'mimetype' (optional)
+            sort_direction: 1 ascending, -1 descending (optional)
+            content_filter: Case-insensitive substring filter on child names
+                and tags (optional)
+            max_depth: Nested children depth, 1-16 (optional)
 
         Returns:
             Dictionary containing folder details and contents
         """
-        url = f"{self.BASE_API_URL}/contents/{content_id}"
-
         params = {}
         if password:
             # The API expects a SHA-256 hex digest. Whether the caller already
@@ -268,7 +287,20 @@ class GofileAPI:
             if not is_hashed:
                 password = hashlib.sha256(password.encode()).hexdigest()
             params['password'] = password
+        if page_size is not None:
+            params['pageSize'] = page_size
+        if sort_field is not None:
+            params['sortField'] = sort_field
+        if sort_direction is not None:
+            params['sortDirection'] = sort_direction
+        if content_filter is not None:
+            params['contentFilter'] = content_filter
+        if max_depth is not None:
+            params['maxdepth'] = max_depth
+        if page is not None:
+            params['page'] = page
 
+        url = f"{self.BASE_API_URL}/contents/{content_id}"
         response = self.session.get(url, params=params, timeout=self.timeout)
         return self._handle_response(response)
 
@@ -282,9 +314,12 @@ class GofileAPI:
         Update a specific attribute of a file or folder.
 
         Args:
-            content_id: ID of the content to update
-            attribute: Attribute to modify ('name', 'description', 'tags', 'public', 'expiry', 'password')
-            attribute_value: New value for the attribute
+            content_id: Content UUID (share codes are not accepted by mutations)
+            attribute: Attribute to modify ('name', 'description', 'tags',
+                'public', 'expiry', 'password', 'modTime')
+            attribute_value: New value for the attribute. For removable
+                attributes (description, tags, password, expiry) an empty
+                value deletes them.
 
         Returns:
             Dictionary containing update confirmation
@@ -325,16 +360,27 @@ class GofileAPI:
 
     def search_content(self,
                        folder_id: str,
-                       search_string: str) -> Dict[str, Any]:
+                       search_string: str,
+                       password: Optional[str] = None,
+                       is_hashed: bool = False,
+                       create_time_from: Optional[int] = None,
+                       create_time_to: Optional[int] = None) -> Dict[str, Any]:
         """
-        Search for files and folders within a specific folder.
+        Search for files and folders within a specific folder, recursively.
 
         Args:
-            folder_id: ID of the folder to search within
+            folder_id: UUID or share code of the folder to search within
             search_string: Search string to match against names or tags
+                (case-insensitive substring)
+            password: Folder password, when protected (optional)
+            is_hashed: Set True when password is already a SHA-256 hex digest
+            create_time_from: Only content created at or after this Unix
+                timestamp (optional)
+            create_time_to: Only content created at or before this Unix
+                timestamp (optional)
 
         Returns:
-            Dictionary containing search results
+            Dictionary containing search results, keyed by content UUID
         """
         url = f"{self.BASE_API_URL}/contents/search"
 
@@ -342,19 +388,31 @@ class GofileAPI:
             'contentId': folder_id,
             'searchedString': search_string
         }
+        if password:
+            if not is_hashed:
+                password = hashlib.sha256(password.encode()).hexdigest()
+            params['password'] = password
+        if create_time_from is not None:
+            params['createTimeFrom'] = create_time_from
+        if create_time_to is not None:
+            params['createTimeTo'] = create_time_to
 
         response = self.session.get(url, params=params, timeout=self.timeout)
         return self._handle_response(response)
 
     def copy_content(self,
                      content_ids: Union[str, List[str]],
-                     destination_folder_id: str) -> Dict[str, Any]:
+                     destination_folder_id: str,
+                     password: Optional[str] = None,
+                     is_hashed: bool = False) -> Dict[str, Any]:
         """
         Copy files and/or folders to a destination folder.
 
         Args:
             content_ids: Single content ID or list of content IDs to copy
             destination_folder_id: ID of the destination folder
+            password: Password of the source content, when protected (optional)
+            is_hashed: Set True when password is already a SHA-256 hex digest
 
         Returns:
             Dictionary containing copy confirmation
@@ -368,6 +426,10 @@ class GofileAPI:
             'contentsId': content_ids,
             'folderId': destination_folder_id
         }
+        if password:
+            if not is_hashed:
+                password = hashlib.sha256(password.encode()).hexdigest()
+            payload['password'] = password
 
         response = self.session.post(url, json=payload, timeout=self.timeout)
         return self._handle_response(response)
@@ -398,15 +460,20 @@ class GofileAPI:
         response = self.session.put(url, json=payload, timeout=self.timeout)
         return self._handle_response(response)
 
-    def import_content(self, content_ids: Union[str, List[str]]) -> Dict[str, Any]:
+    def import_content(self,
+                       content_ids: Union[str, List[str]],
+                       password: Optional[str] = None,
+                       is_hashed: bool = False) -> Dict[str, Any]:
         """
-        Import public content into your account's root folder.
+        Import shared content into your account's root folder.
 
         Args:
             content_ids: Single content ID or list of content IDs to import
+            password: Password of the source content, when protected (optional)
+            is_hashed: Set True when password is already a SHA-256 hex digest
 
         Returns:
-            Dictionary containing import confirmation
+            Dictionary containing per-content import results
         """
         url = f"{self.BASE_API_URL}/contents/import"
 
@@ -414,26 +481,38 @@ class GofileAPI:
             content_ids = ','.join(content_ids)
 
         payload = {'contentsId': content_ids}
+        if password:
+            if not is_hashed:
+                password = hashlib.sha256(password.encode()).hexdigest()
+            payload['password'] = password
 
         response = self.session.post(url, json=payload, timeout=self.timeout)
         return self._handle_response(response)
 
     # ===== DIRECT LINK OPERATIONS =====
 
+    # Sentinel the API uses for "this direct link never expires".
+    DIRECT_LINK_NEVER_EXPIRES = 4102444800
+
     def create_direct_link(self,
                           content_id: str,
                           expire_time: Optional[int] = None,
                           source_ips_allowed: Optional[List[str]] = None,
                           domains_allowed: Optional[List[str]] = None,
+                          domains_blocked: Optional[List[str]] = None,
                           auth: Optional[List[str]] = None) -> Dict[str, Any]:
         """
         Create a direct access link to content.
+
+        A content can carry up to 100 direct links, each with its own
+        restrictions. Premium feature.
 
         Args:
             content_id: ID of the content
             expire_time: Unix timestamp for link expiration (optional)
             source_ips_allowed: List of allowed IP addresses (optional)
-            domains_allowed: List of allowed domains (optional)
+            domains_allowed: List of allowed referring domains (optional)
+            domains_blocked: List of blocked referring domains (optional)
             auth: List of username:password combinations (optional)
 
         Returns:
@@ -442,13 +521,15 @@ class GofileAPI:
         url = f"{self.BASE_API_URL}/contents/{content_id}/directlinks"
 
         payload = {}
-        if expire_time:
+        if expire_time is not None:
             payload['expireTime'] = expire_time
-        if source_ips_allowed:
+        if source_ips_allowed is not None:
             payload['sourceIpsAllowed'] = source_ips_allowed
-        if domains_allowed:
+        if domains_allowed is not None:
             payload['domainsAllowed'] = domains_allowed
-        if auth:
+        if domains_blocked is not None:
+            payload['domainsBlocked'] = domains_blocked
+        if auth is not None:
             payload['auth'] = auth
 
         response = self.session.post(url, json=payload, timeout=self.timeout)
@@ -460,31 +541,42 @@ class GofileAPI:
                           expire_time: Optional[int] = None,
                           source_ips_allowed: Optional[List[str]] = None,
                           domains_allowed: Optional[List[str]] = None,
+                          domains_blocked: Optional[List[str]] = None,
                           auth: Optional[List[str]] = None) -> Dict[str, Any]:
         """
         Update an existing direct link configuration.
 
+        PATCH semantics: a field left as None keeps its current value on the
+        link. To REMOVE a restriction, pass an empty list ([]) — or
+        DIRECT_LINK_NEVER_EXPIRES for expire_time.
+
         Args:
             content_id: ID of the content
             direct_link_id: ID of the direct link to update
-            expire_time: New Unix timestamp for expiration (optional)
-            source_ips_allowed: Updated list of allowed IPs (optional)
-            domains_allowed: Updated list of allowed domains (optional)
-            auth: Updated list of username:password pairs (optional)
+            expire_time: New Unix timestamp for expiration; pass
+                DIRECT_LINK_NEVER_EXPIRES (4102444800) for "never" (optional)
+            source_ips_allowed: Replacement IP allowlist; [] clears it (optional)
+            domains_allowed: Replacement allowed-domains list; [] clears it (optional)
+            domains_blocked: Replacement blocked-domains list; [] clears it (optional)
+            auth: Replacement username:password pairs; [] clears them (optional)
 
         Returns:
             Dictionary containing update confirmation
         """
         url = f"{self.BASE_API_URL}/contents/{content_id}/directlinks/{direct_link_id}"
 
+        # 'is not None' everywhere: an empty list is a meaningful value here
+        # (it clears the restriction) and must reach the API, not be dropped.
         payload = {}
-        if expire_time:
+        if expire_time is not None:
             payload['expireTime'] = expire_time
-        if source_ips_allowed:
+        if source_ips_allowed is not None:
             payload['sourceIpsAllowed'] = source_ips_allowed
-        if domains_allowed:
+        if domains_allowed is not None:
             payload['domainsAllowed'] = domains_allowed
-        if auth:
+        if domains_blocked is not None:
+            payload['domainsBlocked'] = domains_blocked
+        if auth is not None:
             payload['auth'] = auth
 
         response = self.session.put(url, json=payload, timeout=self.timeout)
@@ -509,6 +601,33 @@ class GofileAPI:
         return self._handle_response(response)
 
     # ===== ACCOUNT OPERATIONS =====
+
+    def create_account(self, email: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Create an account — no token needed, this is the entry point.
+
+        With no email a guest account is created and its token returned
+        immediately in the response. With an email, a standard account is
+        created and a sign-in link (carrying the token) is emailed instead.
+
+        Args:
+            email: Email address for a standard, recoverable account.
+                Omit for an anonymous guest account.
+
+        Returns:
+            Dictionary containing account info (id, rootFolder, tier, and —
+            for guest accounts — the token)
+        """
+        url = f"{self.BASE_API_URL}/accounts"
+
+        payload = {}
+        if email:
+            payload['email'] = email
+
+        # Deliberately bypass the session: this call must NOT send any stored
+        # Authorization header, since it creates a fresh account.
+        response = requests.post(url, json=payload, timeout=self.timeout)
+        return self._handle_response(response)
 
     def get_account_id(self) -> Dict[str, Any]:
         """
@@ -540,6 +659,10 @@ class GofileAPI:
     def reset_token(self, account_id: str) -> Dict[str, Any]:
         """
         Reset the API token (new token will be sent to email).
+
+        The old token stops working immediately. Never reset a GUEST
+        account's token: its synthetic address reaches no inbox, so the new
+        token is lost and the account becomes unrecoverable.
 
         Args:
             account_id: The account ID
