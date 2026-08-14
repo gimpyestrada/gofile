@@ -1,20 +1,66 @@
 API Documentation
-Last Updated: May 16, 2025
+Last Updated: August 13, 2026
 Integrate Gofile's powerful storage and content delivery capabilities into your applications with our REST API.
 
 BETA Status
 🧪 This API is currently in BETA and may undergo changes and improvements. We recommend checking this documentation regularly for updates and new features.
 
 Authentication
-All API requests require an API token for authentication. Include your token in the request headers:
+Every API request is authenticated with an account token. Three equivalent ways to send it:
 
-Authorization: Bearer YOUR_API_TOKEN
-Get your API token from your profile page.
+| Where | How | Applies to |
+|---|---|---|
+| Authorization | `Authorization: Bearer YOUR_API_TOKEN` | Every request — recommended |
+| token | `?token=YOUR_API_TOKEN` | GET requests only |
+| token | `"token": "YOUR_API_TOKEN"` in the JSON body | Non-GET requests only |
 
-Premium Requirement: Most API endpoints require a premium account. Only basic operations like uploading, creating folders, and removing content are accessible with free accounts.
+⚠️ The token authenticates as the account itself — anyone holding it has full access. Keep it server-side: never embed it in public client-side code or commit it to a repository.
+
+Premium Requirement: Endpoints badged **Premium** require a Premium account. Everything else — uploading, creating folders, updating and deleting content — works with any account, including guests.
+
+Requests & Responses
+All endpoints live under `https://api.gofile.io` (uploads excepted — see Uploading), speak JSON in and out, and are CORS-enabled, so browser-based integrations work too.
+
+Every response is wrapped in the same envelope:
+
+Success:
+```json
+{
+  "status": "ok",
+  "data": { }
+}
+```
+
+Error:
+```json
+{
+  "status": "error-notPremium"
+}
+```
+
+⚠️ Always branch on the `status` field, not the HTTP code alone — a few endpoints historically answer HTTP 200 with an error status.
+
+Common error statuses:
+
+| Status | HTTP | Meaning |
+|---|---|---|
+| error-token | 401 | No token provided, or the token was rejected. |
+| error-accountId | 403 | The requested account id does not match the token's account. |
+| error-notPremium | 401 | The endpoint requires a Premium account. |
+| error-rateLimit | 429 | Rate limit exceeded — back off and retry later. |
+| error-limits | 403 | Account quota exceeded (storage or content count). |
+| error-notFound | 404 | Unknown content — also returned to non-owners for recycled content. |
+| error-owner / error-notOwner | 401 | The content belongs to another account. |
+| error-field | 400 | A parameter failed validation — the status names it (error-contentsId, error-tags, …). |
+
+Conventions:
+- All timestamps are Unix seconds (e.g. `1754512800`).
+- Content ids are UUIDs. Folders and files additionally carry a **share code** — 8 characters on newly created content, 6 on legacy public folders, both accepted indefinitely. `GET /contents/{contentId}` accepts either form; mutations require the UUID. A code grants no extra access: private content stays owner-only.
+- Folder listings paginate with `page` / `pageSize`; totals come back in a `metadata` object next to `data`.
+- On accounts with the recycle bin enabled, deletions are recoverable. The bin endpoints are deliberately left out of this reference while the feature is in beta.
 
 Rate Limits
-Rate limits are enforced on a per-endpoint basis. When exceeded, requests will receive a 429 Too Many Requests response.
+Rate limits are enforced per endpoint, both per IP address and per account. Exceeded limits answer `429` with `error-rateLimit` — back off and retry.
 
 For security reasons, specific rate limit values are not publicly disclosed. Normal API usage should not trigger these limits.
 
@@ -26,27 +72,21 @@ Each account is assigned a permanent root folder that serves as the base for all
 
 Account → Root Folder → Contents (Files & Subfolders)
 
-All files and subfolders must exist within this root structure. The root folder cannot be deleted or moved.
+All files and subfolders must exist within this root structure. The root folder cannot be deleted, moved, or expired. Its UUID is the `rootFolder` field of the account details endpoint — start there to walk the tree.
 
 Endpoints
+
+## Uploading
+
+Uploads do not go to `api.gofile.io`: they are handled by the upload fleet, which routes each file to the best storage server.
+
 POST
 https://upload.gofile.io/uploadfile
-Upload files directly using our global upload endpoint.
+Upload a file. With no parameters at all, a guest account is created on the fly, a new public folder is generated at its root, and the file lands in it — the response carries everything needed to keep using both.
 
-ℹ️ When uploading without parameters, the system will:
-Create a guest account
-Generate a new public folder in the root directory
-Upload the file to this folder
-Regional Upload Endpoints
-You can choose specific regional upload proxies for optimized performance:
+ℹ️ Uploading without a token creates a guest account: the response then includes a `guestToken`. Reuse it (and the returned `parentFolder`) in subsequent requests to keep uploading into the same account and folder.
+⚠️ Free accounts are capped at 10,000 stored contents — uploads past the cap fail with `error-limits`. Premium limits scale with the plan.
 
-upload.gofile.io Automatic (Closest Region)
-upload-eu-par.gofile.io Europe (Paris)
-upload-na-phx.gofile.io North America (Phoenix)
-upload-ap-sgp.gofile.io Asia Pacific (Singapore)
-upload-ap-hkg.gofile.io Asia Pacific (Hong Kong)
-upload-ap-tyo.gofile.io Asia Pacific (Tokyo)
-upload-sa-sao.gofile.io South America (São Paulo)
 Parameters Content-Type: multipart/form-data
 file
 file
@@ -56,230 +96,690 @@ The file to be uploaded to the server
 folderId
 string
 optional
-Identifier of the destination folder. If not provided, a new public folder will be created.
+UUID of the destination folder. Omit to create a new public folder at the account root.
 
-💡 You can reuse the guest account ID and folder ID from previous uploads to add more files to the same folder in subsequent requests.
+token
+string
+optional
+Account token. May also be sent as an `Authorization: Bearer` header instead — without either, a guest account is created.
+
+Regional Upload Endpoints
+The closest region is picked automatically. To pin a region, use its hostname instead:
+
+- upload.gofile.io — Automatic (closest region)
+- upload-eu-par.gofile.io — Europe (Paris)
+- upload-na-phx.gofile.io — North America (Phoenix)
+- upload-ap-sgp.gofile.io — Asia Pacific (Singapore)
+- upload-ap-hkg.gofile.io — Asia Pacific (Hong Kong)
+- upload-ap-tyo.gofile.io — Asia Pacific (Tokyo)
+- upload-sa-sao.gofile.io — South America (São Paulo)
+
+Example request:
+```
+curl -X POST https://upload.gofile.io/uploadfile \
+  -H "Authorization: Bearer YOUR_API_TOKEN" \
+  -F "file=@report.pdf" \
+  -F "folderId=9f8e7d6c-5b4a-3928-1716-151413121110"
+```
+
+Example response (trimmed):
+```json
+{
+  "status": "ok",
+  "data": {
+    "id": "d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f",
+    "type": "file",
+    "name": "report.pdf",
+    "parentFolder": "9f8e7d6c-5b4a-3928-1716-151413121110",
+    "parentFolderCode": "x7k2p9Qm",
+    "downloadPage": "https://gofile.io/d/x7k2p9Qm",
+    "code": "Qp9w8eR7",
+    "size": 2481621,
+    "md5": "0f8adc1149b1a2c3d4e5f60718293a4b",
+    "mimetype": "application/pdf",
+    "createTime": 1754512800,
+    "modTime": 1754512800,
+    "servers": ["store-1"]
+  }
+}
+```
+
+## Files & folders
+
+Every file and folder lives under the account's root folder. Mutations take UUIDs only; the read endpoint also resolves share codes.
 
 POST
 https://api.gofile.io/contents/createFolder
-Creates a new folder within your specified parent folder. Use this endpoint to organize your content hierarchically.
+Create a folder inside a parent folder. The new folder inherits access (public, password, expiry) from its parent; change it afterwards with the update endpoint.
 
-ℹ️ The newly created folder inherits access permissions from its parent folder. You can later modify these permissions through the folder settings.
 Parameters Content-Type: application/json
 parentFolderId
 string
 required
-The identifier of the parent folder where the new folder will be created. Must be a valid folder ID from your account.
+UUID of the parent folder — the account's root folder UUID for a top-level folder.
 
 folderName
 string
 optional
-Custom name for the new folder. If not provided, the system will generate a unique folder name automatically.
+Display name. Omit to auto-generate a unique name.
+
+public
+boolean
+optional
+Shareable by link. Omit to inherit the parent's setting. Every folder gets an 8-character share code at creation, returned as `code` — the short link is reachable while the folder is public.
+
+Example request:
+```
+curl -X POST https://api.gofile.io/contents/createFolder \
+  -H "Authorization: Bearer YOUR_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"parentFolderId": "9f8e7d6c-5b4a-3928-1716-151413121110", "folderName": "Invoices", "public": true}'
+```
+
+Example response:
+```json
+{
+  "status": "ok",
+  "data": {
+    "id": "1a2b3c4d-5e6f-4a5b-8c9d-0e1f2a3b4c5d",
+    "type": "folder",
+    "name": "Invoices",
+    "parentFolder": "9f8e7d6c-5b4a-3928-1716-151413121110",
+    "code": "k41xz7Qm",
+    "createTime": 1754512800,
+    "modTime": 1754512800
+  }
+}
+```
+
+GET
+https://api.gofile.io/contents/{contentId}
+**Premium**
+Read a folder — its metadata plus its children — or a single file's metadata. `contentId` accepts a content UUID or its share code — 8 characters on newly created folders and files, 6 on legacy public folders. A file returns its own payload, without children.
+
+ℹ️ Direct API access to listings is Premium-only: other tiers receive `error-notPremium`.
+
+Parameters Query Parameters
+contentId (path)
+string
+required
+Folder or file UUID, or its share code (8 characters on new content; 6-character legacy codes keep working).
+
+password
+string
+optional
+SHA-256 hash of the folder password — only for password-protected folders.
+
+page
+integer
+optional
+Page number, starting at 1. Combine with `pageSize`.
+
+pageSize
+integer
+optional
+Items per page. Pagination info is returned next to `data` in a `metadata` object.
+
+sortField
+string
+optional
+`createTime` (default), `name`, `size`, `downloads` or `mimetype`.
+
+sortDirection
+integer
+optional
+`1` ascending, `-1` descending (default).
+
+contentFilter
+string
+optional
+Case-insensitive substring filter on child names and tags.
+
+maxdepth
+integer
+optional
+Nested children depth, 1–16 (default 1).
+
+Example request:
+```
+curl "https://api.gofile.io/contents/x7k2p9Qm?page=1&pageSize=100" \
+  -H "Authorization: Bearer YOUR_API_TOKEN"
+```
+
+Example response (trimmed):
+```json
+{
+  "status": "ok",
+  "data": {
+    "id": "9f8e7d6c-5b4a-3928-1716-151413121110",
+    "type": "folder",
+    "name": "Invoices",
+    "code": "x7k2p9",
+    "public": true,
+    "isOwner": true,
+    "childrenCount": 1,
+    "children": {
+      "d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f": {
+        "id": "d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f",
+        "type": "file",
+        "name": "report.pdf",
+        "size": 2481621,
+        "md5": "0f8adc1149b1a2c3d4e5f60718293a4b",
+        "mimetype": "application/pdf",
+        "createTime": 1754512800,
+        "servers": ["store-1"],
+        "serverSelected": "store-1",
+        "link": "https://store-1.gofile.io/download/web/d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f/report.pdf"
+      }
+    }
+  },
+  "metadata": { "page": 1, "pageSize": 100, "totalCount": 1, "totalPages": 1, "hasNextPage": false }
+}
+```
 
 PUT
 https://api.gofile.io/contents/{contentId}/update
-Modify specific attributes of a file or folder. Different attributes are available depending on the content type.
+Update one attribute of a file or folder per call.
 
 Parameters Content-Type: application/json
+contentId (path)
+string
+required
+Content UUID (share codes are not accepted by mutations).
+
 attribute
 string
 required
-The attribute to modify. Available options:
+The attribute to modify — see the table below.
 
-name Content name (files & folders)
-description Download page description (folders only)
-tags Comma-separated tags (folders only)
-public Public access status (folders only)
-expiry Expiration date timestamp (folders only)
-password Access password (folders only)
 attributeValue
 mixed
 required
-The new value for the specified attribute. Expected format depends on the attribute:
+The new value; the expected format depends on the attribute. For removable attributes, an empty value deletes them.
 
-name	String value for the content name
-description	Text description for the download page
-tags	Comma-separated string (e.g., "tag1,tag2,tag3")
-public	Boolean string ("true" or "false")
-expiry	Unix timestamp (e.g., 1704067200)
-password	String value for the access password
-⚠️ Some attributes are only available for folders. Attempting to modify these attributes on files will result in an error response.
+Attributes:
+
+| Attribute | Applies to | Value format |
+|---|---|---|
+| name | files & folders | New content name (max 255 characters). |
+| description | folders | Text shown on the download page (markdown supported), max 2,000 characters. Empty removes it. |
+| tags | files & folders | Comma-separated tags — letters, digits, `-` and `_`, 25 characters each. Empty removes all tags. |
+| public | folders | `true` / `false`. Making a folder public returns its share code (assigning one first if the folder predates universal share codes). |
+| password | folders | 4–100 characters; empty removes it. Clients conventionally store the SHA-256 hex of the plaintext, which is what readers then send as the `password` parameter. |
+| expiry | folders | Expiration date as a Unix timestamp; empty removes it. Rejected on the root folder (`error-rootFolder`). |
+| modTime | files & folders | Modification time as a Unix timestamp. |
+
+Example request:
+```
+curl -X PUT https://api.gofile.io/contents/1a2b3c4d-5e6f-4a5b-8c9d-0e1f2a3b4c5d/update \
+  -H "Authorization: Bearer YOUR_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"attribute": "tags", "attributeValue": "invoices,2026"}'
+```
+
+Example response:
+```json
+{
+  "status": "ok",
+  "data": {
+    "id": "1a2b3c4d-5e6f-4a5b-8c9d-0e1f2a3b4c5d",
+    "type": "folder",
+    "name": "Invoices",
+    "createTime": 1754512800,
+    "modTime": 1754599200
+  }
+}
+```
+
 DELETE
 https://api.gofile.io/contents
-Permanently deletes specified files and folders from your account. This action cannot be undone.
+Delete files and/or folders. Deleting a folder removes everything inside it, recursively.
 
-🚨 Warning: Deleting a folder will also remove all its contents, including subfolders and files.
+ℹ️ If the account has its recycle bin enabled, deletions land there first (recoverable) instead of being erased immediately.
+🚨 Otherwise deletion is permanent and cannot be undone. Only your own content can be deleted (`error-owner` otherwise); the root folder and the recycle bin are protected (`error-protectedFolder`).
+
 Parameters Content-Type: application/json
 contentsId
 string
 required
-A comma-separated list of content IDs to delete.
+Comma-separated list of content UUIDs to delete.
 
-ℹ️ You can only delete content that belongs to your account. Attempting to delete content you don't own will result in an error.
+Example request:
+```
+curl -X DELETE https://api.gofile.io/contents \
+  -H "Authorization: Bearer YOUR_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"contentsId": "d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f,1a2b3c4d-5e6f-4a5b-8c9d-0e1f2a3b4c5d"}'
+```
 
-GET
-https://api.gofile.io/contents/{contentId}
-Retrieves detailed information about a folder and its contents, including metadata and file listings.
+Example response:
+```json
+{ "status": "ok", "data": {} }
+```
 
-ℹ️ This endpoint only works with folder IDs. File information is included within the folder details when present.
-Parameters Query Parameters
+POST
+https://api.gofile.io/contents/copy
+**Premium**
+Copy files and/or folders into a destination folder of your account. The copies are independent new content with their own UUIDs; the originals are untouched.
+
+Parameters Content-Type: application/json
+contentsId
+string
+required
+Comma-separated list of content UUIDs to copy.
+
+folderId
+string
+required
+UUID of the destination folder.
+
 password
 string
 optional
-SHA-256 hash of the password for accessing password-protected content
+SHA-256 hash of the password, when copying password-protected content.
 
-🔒 Required only when accessing password-protected folders
+Example request:
+```
+curl -X POST https://api.gofile.io/contents/copy \
+  -H "Authorization: Bearer YOUR_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"contentsId": "d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f", "folderId": "9f8e7d6c-5b4a-3928-1716-151413121110"}'
+```
+
+Example response:
+```json
+{ "status": "ok", "data": {} }
+```
+
+PUT
+https://api.gofile.io/contents/move
+**Premium**
+Move files and/or folders into another folder of your account. All attributes and permissions are preserved — only the location changes.
+
+⚠️ Moving a folder moves its whole tree with it. Both the moved content and the destination must belong to your account.
+
+Parameters Content-Type: application/json
+contentsId
+string
+required
+Comma-separated list of content UUIDs to move.
+
+folderId
+string
+required
+UUID of the destination folder.
+
+Example request:
+```
+curl -X PUT https://api.gofile.io/contents/move \
+  -H "Authorization: Bearer YOUR_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"contentsId": "d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f", "folderId": "9f8e7d6c-5b4a-3928-1716-151413121110"}'
+```
+
+Example response:
+```json
+{ "status": "ok", "data": {} }
+```
+
+POST
+https://api.gofile.io/contents/import
+**Premium**
+Save content shared with you into your own account: the items are copied into your root folder. The UUIDs come from the shared folder's listing.
+
+⚠️ Password-protected content requires its `password`. When importing a folder, children you are not allowed to read may be skipped instead of failing the whole import.
+
+Parameters Content-Type: application/json
+contentsId
+string
+required
+Comma-separated list of content UUIDs to import.
+
+password
+string
+optional
+SHA-256 hash of the password protecting the source content.
+
+Example request:
+```
+curl -X POST https://api.gofile.io/contents/import \
+  -H "Authorization: Bearer YOUR_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"contentsId": "d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f"}'
+```
+
+Example response:
+```json
+{
+  "status": "ok",
+  "data": {
+    "d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f": { "status": "ok", "data": { "id": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b" } }
+  }
+}
+```
+
 GET
 https://api.gofile.io/contents/search
-Search for files and folders within a specific parent folder based on name or tags.
+**Premium**
+Search a folder recursively by name or tags. Matches are case-insensitive substrings (`doc` matches `document.pdf`). The response is an object keyed by content UUID.
 
-ℹ️ The search is performed recursively through all subfolders of the specified folder. Results include both files and folders that match the search criteria.
 Parameters Query Parameters
 contentId
 string
 required
-The identifier of the folder to search within. Must be a valid folder ID from your account.
+UUID or share code of the folder to search in.
 
 searchedString
 string
 required
-Search string to match against content names or tags.
+Text to match against content names and tags.
 
-Search Behavior
-✅ Matches are case-insensitive
-✅ Partial matches are supported (e.g., searching "doc" will match "document.pdf")
-✅ Results include matches in both content names and tags
+password
+string
+optional
+SHA-256 hash of the folder password, when protected.
+
+createTimeFrom
+integer
+optional
+Only content created at or after this Unix timestamp.
+
+createTimeTo
+integer
+optional
+Only content created at or before this Unix timestamp.
+
+Example request:
+```
+curl "https://api.gofile.io/contents/search?contentId=x7k2p9&searchedString=invoice" \
+  -H "Authorization: Bearer YOUR_API_TOKEN"
+```
+
+Example response:
+```json
+{
+  "status": "ok",
+  "data": {
+    "d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f": {
+      "id": "d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f",
+      "type": "file",
+      "name": "invoice-2026-07.pdf",
+      "size": 2481621,
+      "createTime": 1754512800
+    }
+  }
+}
+```
+
+## Direct links
+
+Direct links download content straight from the storage servers, bypassing the download page — for files the raw file, for folders a ZIP archive generated on the fly. A Premium feature.
+
 POST
 https://api.gofile.io/contents/{contentId}/directlinks
-Creates a direct access link to your content. For folders, the system automatically generates a ZIP archive containing all files.
+**Premium**
+Create a direct link for a file or folder. Access can be restricted with an expiry, an IP allowlist, domain rules, or HTTP basic auth — combined freely.
 
-ℹ️ Direct links provide immediate access to content without going through the download page interface. You can secure access using various restrictions like IP whitelist, domain limitations, or basic authentication.
+ℹ️ A content can carry up to 100 direct links, each with its own restrictions.
+
 Parameters Content-Type: application/json
+contentId (path)
+string
+required
+Content UUID (file or folder).
+
 expireTime
 integer
 optional
-Unix timestamp when the direct link should expire. If not specified, the link will remain active indefinitely.
+Expiry as a Unix timestamp. Omit for a link that never expires.
 
 sourceIpsAllowed
 array
 optional
-Array of IP addresses allowed to access the direct link. Access will be restricted to these IPs only.
+IPv4 addresses allowed to use the link, e.g. `["203.0.113.10", "198.51.100.2"]`. Omit to allow any IP.
 
-["192.168.1.1", "10.0.0.1"]
 domainsAllowed
 array
 optional
-Array of domains allowed to embed or access the direct link. Useful for restricting content embedding.
+Only these referring domains may use the link, e.g. `["example.com"]`. Omit to allow any origin.
 
-["example.com", "subdomain.example.com"]
+domainsBlocked
+array
+optional
+Referring domains that are explicitly blocked.
+
 auth
 array
 optional
-Array of username:password combinations required for basic authentication access.
+`"user:password"` pairs, e.g. `["jane:s3cret"]` — the link then requires HTTP basic authentication.
 
-["user1:pass1", "user2:pass2"]
+Example request:
+```
+curl -X POST https://api.gofile.io/contents/d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f/directlinks \
+  -H "Authorization: Bearer YOUR_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"expireTime": 1786051200, "sourceIpsAllowed": ["203.0.113.10"]}'
+```
+
+Example response:
+```json
+{
+  "status": "ok",
+  "data": {
+    "id": "7a8b9c0d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+    "directLink": "https://store.gofile.io/download/direct/7a8b9c0d-1e2f-4a3b-9c4d-5e6f7a8b9c0d/report.pdf",
+    "expireTime": 1786051200,
+    "sourceIpsAllowed": ["203.0.113.10"],
+    "domainsAllowed": [],
+    "domainsBlocked": [],
+    "auth": []
+  }
+}
+```
+
 PUT
 https://api.gofile.io/contents/{contentId}/directlinks/{directLinkId}
-Updates the configuration of an existing direct link. Use this endpoint to modify access restrictions or update expiration settings.
+**Premium**
+Update the restrictions of an existing direct link.
+
+⚠️ PATCH semantics: a field you omit keeps its current value. To remove a restriction, send an empty array `[]` — or the never-expires sentinel `4102444800` for `expireTime`.
 
 Parameters Content-Type: application/json
+contentId (path)
+string
+required
+Content UUID the link belongs to.
+
+directLinkId (path)
+string
+required
+UUID of the direct link, returned at creation.
+
 expireTime
 integer
 optional
-New Unix timestamp for link expiration.
+New expiry as a Unix timestamp; `4102444800` means "never".
 
 sourceIpsAllowed
 array
 optional
-Updated list of allowed IP addresses.
+Replacement IPv4 allowlist.
 
-["192.168.1.1", "10.0.0.1"]
 domainsAllowed
 array
 optional
-Updated list of allowed domains.
+Replacement list of allowed referring domains.
 
-["example.com", "subdomain.example.com"]
+domainsBlocked
+array
+optional
+Replacement list of blocked referring domains.
+
 auth
 array
 optional
-Updated list of username:password pairs.
+Replacement `"user:password"` pairs.
 
-["user1:pass1", "user2:pass2"]
-ℹ️ If a parameter is not included in the request, its corresponding restriction will be removed. To maintain existing restrictions, you must include the parameter with its desired value in the request.
+Example request:
+```
+curl -X PUT https://api.gofile.io/contents/d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f/directlinks/7a8b9c0d-1e2f-4a3b-9c4d-5e6f7a8b9c0d \
+  -H "Authorization: Bearer YOUR_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"sourceIpsAllowed": [], "expireTime": 4102444800}'
+```
+
+Example response:
+```json
+{
+  "status": "ok",
+  "data": {
+    "id": "7a8b9c0d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+    "directLink": "https://store.gofile.io/download/direct/7a8b9c0d-1e2f-4a3b-9c4d-5e6f7a8b9c0d/report.pdf",
+    "expireTime": 4102444800,
+    "sourceIpsAllowed": []
+  }
+}
+```
+
 DELETE
 https://api.gofile.io/contents/{contentId}/directlinks/{directLinkId}
-Permanently removes a direct link to content. Once deleted, the link cannot be recovered.
+**Premium**
+Permanently remove a direct link. Only the link is deleted — the content itself and its other direct links are unaffected.
 
-ℹ️ This action only removes the direct link access - it does not affect the underlying content or other existing direct links to the same content.
+Parameters No body
+contentId (path)
+string
+required
+Content UUID the link belongs to.
+
+directLinkId (path)
+string
+required
+UUID of the direct link to delete.
+
+Example request:
+```
+curl -X DELETE "https://api.gofile.io/contents/d4c5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f/directlinks/7a8b9c0d-1e2f-4a3b-9c4d-5e6f7a8b9c0d" \
+  -H "Authorization: Bearer YOUR_API_TOKEN"
+```
+
+Example response:
+```json
+{ "status": "ok", "data": {} }
+```
+
+## Accounts
+
+One account is enough for most integrations: create it once, store its token, and reuse it for every call.
+
 POST
-https://api.gofile.io/contents/copy
-Copy multiple files or folders to a specified destination folder.
+https://api.gofile.io/accounts
+Create an account — no token needed, this is the entry point. With an empty body a guest account is created and its token returned immediately. With an `email`, a standard account is created and a sign-in link (carrying the token) is sent to that address.
+
+💡 Create one account and reuse its token — do not mint an account per upload. (Uploading without a token also auto-creates a guest account; see Uploading.)
 
 Parameters Content-Type: application/json
-contentsId
+email
 string
-required
-Comma-separated list of content IDs to copy.
+optional
+Email address for a standard, recoverable account. Omit for an anonymous guest account.
 
-folderId
-string
-required
-The identifier of the destination folder where contents will be copied to.
+Example request:
+```
+curl -X POST https://api.gofile.io/accounts \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
 
-PUT
-https://api.gofile.io/contents/move
-Move multiple files and/or folders to a specified destination folder. This operation preserves all content attributes and permissions while updating their location in your storage hierarchy.
+Example response:
+```json
+{
+  "status": "ok",
+  "data": {
+    "id": "8b9c0d1e-2f3a-4b4c-ad5e-6f7a8b9c0d1e",
+    "rootFolder": "9f8e7d6c-5b4a-3928-1716-151413121110",
+    "tier": "guest",
+    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…"
+  }
+}
+```
 
-ℹ️ Moving contents is an atomic operation - either all specified contents are moved successfully, or none are moved if an error occurs.
-Parameters Content-Type: application/json
-contentsId
-string
-required
-Comma-separated list of content IDs to be moved. Can include both file and folder IDs.
-
-folderId
-string
-required
-The identifier of the destination folder where the contents will be moved. Must be a valid folder ID from your account.
-
-⚠️ Moving folders will also move all their contents recursively. Ensure you have sufficient permissions in both source and destination locations.
-POST
-https://api.gofile.io/contents/import
-Import public content into your account's root folder. This is useful for saving shared content to your personal storage space.
-
-Parameters Content-Type: application/json
-contentsId
-string
-required
-Comma-separated list of content IDs to import into your root folder
-
-⚠️ Only publicly accessible content can be imported. Attempting to import private or password-protected content will result in an error.
 GET
 https://api.gofile.io/accounts/getid
-Retrieves the account ID associated with the provided API token. This endpoint is useful for identifying your account when making subsequent API calls.
+Resolve the account behind the current token: its id, email and tier. Useful to check which account a token belongs to.
 
-ℹ️ The account ID is a unique identifier that represents your Gofile account and is required for various operations involving account-specific resources.
+Example request:
+```
+curl https://api.gofile.io/accounts/getid \
+  -H "Authorization: Bearer YOUR_API_TOKEN"
+```
+
+Example response:
+```json
+{
+  "status": "ok",
+  "data": {
+    "id": "8b9c0d1e-2f3a-4b4c-ad5e-6f7a8b9c0d1e",
+    "email": "jane@example.com",
+    "tier": "premium"
+  }
+}
+```
+
 GET
 https://api.gofile.io/accounts/{accountId}
-Retrieves detailed information about a specific account.
+Full account details: tier, root folder, plan limits and usage statistics. The requested id must belong to the token's account (`error-accountId` otherwise).
 
-ℹ️ The account ID can be obtained using the /accounts/getid endpoint.
+Parameters Path parameter
+accountId
+string
+required
+Account UUID, as returned by `/accounts/getid`.
+
+Example request:
+```
+curl https://api.gofile.io/accounts/8b9c0d1e-2f3a-4b4c-ad5e-6f7a8b9c0d1e \
+  -H "Authorization: Bearer YOUR_API_TOKEN"
+```
+
+Example response:
+```json
+{
+  "status": "ok",
+  "data": {
+    "id": "8b9c0d1e-2f3a-4b4c-ad5e-6f7a8b9c0d1e",
+    "email": "jane@example.com",
+    "tier": "premium",
+    "premiumType": "subscription",
+    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…",
+    "rootFolder": "9f8e7d6c-5b4a-3928-1716-151413121110",
+    "createTime": 1719856800,
+    "statsCurrent": { "storage": 2481621, "fileCount": 1, "folderCount": 2 }
+  }
+}
+```
+
 POST
 https://api.gofile.io/accounts/{accountId}/resettoken
-Resets your current authentication token and generates a new one. A login link containing the new token will be sent to your registered email address.
+Invalidate the current token and generate a new one. A sign-in link carrying the new token is emailed to the account's address.
 
-ℹ️ The account ID can be obtained using the /accounts/getid endpoint.
-⚠️ Warning: Your current token will be immediately invalidated upon request. Make sure to update your applications with the new token once received.
+🚨 Warning: The old token stops working immediately — every app and device using it must be updated. Never reset a **guest** account's token: its synthetic address reaches no inbox, so the new token is lost and the account becomes unrecoverable.
+
+Parameters Path parameter
+accountId
+string
+required
+Account UUID, as returned by `/accounts/getid`.
+
+Example request:
+```
+curl -X POST https://api.gofile.io/accounts/8b9c0d1e-2f3a-4b4c-ad5e-6f7a8b9c0d1e/resettoken \
+  -H "Authorization: Bearer YOUR_API_TOKEN"
+```
+
+Example response:
+```json
+{ "status": "ok", "data": {} }
+```
+
 Need help with integration? Contact our support team.
-
-Home
-|
-Terms of Service
-|
-Privacy Policy
-|
-Copyright
-|
-Contact
-WOJTEK SAS © 2025, made with ❤️ by Gofile Team
