@@ -8,9 +8,12 @@ uploader owns.
 """
 
 import os
+import time
 import tkinter as tk
 from tkinter import ttk
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+from gofile_api import GofileAPIError
 
 
 # Per-file choices offered in the batch decision dialog.
@@ -20,36 +23,104 @@ DUPLICATE_ACTIONS = ["skip", "overwrite", "upload_again"]
 class DuplicateScanMixin:
     """Find files that already exist on a host and ask what to do about them."""
 
-    def _detect_duplicates(self, file_path: str, package: str, full_name: str) -> Dict[str, Dict[str, Optional[str]]]:
+    # Pause after each folder listing the scan fetches. Gofile does not
+    # publish its limits; back-to-back listings for a 30-file batch were
+    # enough to draw 429s, and repeated 429s risk an automatic IP ban.
+    SCAN_LISTING_DELAY = 0.5
+
+    def _cached_listing(
+        self,
+        host: str,
+        api,
+        folder_id: str,
+        listing_cache: Optional[Dict[Tuple[str, str], Dict[str, Any]]],
+    ) -> Dict[str, Any]:
+        """
+        List a folder, reusing a listing already fetched in this scan.
+
+        Files from the same package share a parent folder, so a batch would
+        otherwise list that folder once per file. Real fetches are spaced by
+        SCAN_LISTING_DELAY because Gofile rate-limits per endpoint and a
+        batch scan sends every listing to the same one.
+
+        Parameters
+        ----------
+        host : str
+            Host name, part of the cache key so hosts never share entries.
+        api : object
+            Host client exposing get_content(folder_id).
+        folder_id : str
+            Folder to list.
+        listing_cache : Optional[Dict]
+            Per-batch cache; None fetches without caching.
+
+        Returns
+        -------
+        Dict[str, Any]
+            The folder listing as returned by the host client.
+        """
+        key = (host, folder_id)
+        if listing_cache is not None and key in listing_cache:
+            return listing_cache[key]
+
+        contents = api.get_content(folder_id)
+        time.sleep(self.SCAN_LISTING_DELAY)
+
+        if listing_cache is not None:
+            listing_cache[key] = contents
+        return contents
+
+    def _detect_duplicates(
+        self,
+        file_path: str,
+        package: str,
+        full_name: str,
+        listing_cache: Optional[Dict[Tuple[str, str], Dict[str, Any]]] = None,
+    ) -> Dict[str, Dict[str, Any]]:
         """
         Check each enabled host for an already existing file and/or folder.
 
-        Returns a dict per host with keys: {'folder_id', 'file_id'} when found.
+        Returns a dict per host with keys {'folder_id', 'file_id'} when
+        found. A Gofile lookup that fails (e.g. still rate-limited after
+        backoff) is reported with 'check_failed': True rather than treated
+        as "no duplicate", so the user decides instead of the file being
+        uploaded again blindly.
         """
         filename = os.path.basename(file_path)
         version_folder_name = self._normalize_version_folder_name(full_name)
         alt_names = [full_name] if full_name != version_folder_name else None
 
-        results: Dict[str, Dict[str, Optional[str]]] = {}
+        results: Dict[str, Dict[str, Any]] = {}
 
         # Gofile
         if self.gofile_enabled and self.gofile_enabled.get() and self.api and self.root_folder_id:
             folder_id = self.folder_structure.get(package)
             version_id = None
             file_id = None
-            if folder_id:
-                version_id = self._find_existing_version_folder(folder_id, version_folder_name, alt_names)
-                if version_id:
-                    try:
-                        contents = self.api.get_content(version_id)
+            try:
+                if folder_id:
+                    parent_contents = self._cached_listing(
+                        'gofile', self.api, folder_id, listing_cache)
+                    version_id = self._find_existing_version_folder(
+                        folder_id, version_folder_name, alt_names,
+                        parent_contents)
+                    if version_id:
+                        contents = self._cached_listing(
+                            'gofile', self.api, version_id, listing_cache)
                         for cid, cdata in contents.get('children', {}).items():
                             if cdata.get('type') == 'file' and cdata.get('name') == filename:
                                 file_id = cid
                                 break
-                    except (RuntimeError, KeyError, ValueError, OSError, IOError):
-                        pass
-            if version_id or file_id:
-                results['gofile'] = {'folder_id': version_id, 'file_id': file_id}
+                if version_id or file_id:
+                    results['gofile'] = {'folder_id': version_id, 'file_id': file_id}
+            except GofileAPIError as e:
+                self.log(f"Could not check {filename} for duplicates: {e}",
+                         "WARNING", host="gofile")
+                results['gofile'] = {'folder_id': version_id, 'file_id': None,
+                                     'check_failed': True}
+            except (RuntimeError, KeyError, ValueError, OSError, IOError):
+                if version_id:
+                    results['gofile'] = {'folder_id': version_id, 'file_id': None}
 
         # Buzzheavier
         if self.buzzheavier_enabled and self.buzzheavier_enabled.get() and self.buzzheavier_api and self.buzzheavier_root_folder_id:
@@ -58,7 +129,9 @@ class DuplicateScanMixin:
             file_id = None
             try:
                 if parent_id:
-                    parent_contents = self.buzzheavier_api.get_content(parent_id)
+                    parent_contents = self._cached_listing(
+                        'buzzheavier', self.buzzheavier_api, parent_id,
+                        listing_cache)
                     children = parent_contents.get('children', [])
                     # Find existing version folder (normalized or legacy)
                     candidate_names = [version_folder_name] + ([full_name] if full_name != version_folder_name else [])
@@ -66,7 +139,9 @@ class DuplicateScanMixin:
                     if version_folder:
                         version_id = version_folder.get('id')
                         # Check for existing file by name
-                        v_contents = self.buzzheavier_api.get_content(version_id)
+                        v_contents = self._cached_listing(
+                            'buzzheavier', self.buzzheavier_api, version_id,
+                            listing_cache)
                         v_children = v_contents.get('children', [])
                         existing_file = next((c for c in v_children if not c.get('isDirectory') and c.get('name') == filename), None)
                         if existing_file:
@@ -149,6 +224,8 @@ class DuplicateScanMixin:
         """
         duplicates_found = {}
         total = len(file_list)
+        # Shared across the batch so each folder is listed once.
+        listing_cache: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
         for idx, file_path in enumerate(file_list, start=1):
             filename = os.path.basename(file_path)
@@ -167,7 +244,8 @@ class DuplicateScanMixin:
 
             # Use existing duplicate detection logic
             try:
-                dups = self._detect_duplicates(file_path, package, full_name)
+                dups = self._detect_duplicates(
+                    file_path, package, full_name, listing_cache)
                 if dups:
                     duplicates_found[file_path] = dups
             except Exception as e:  # pylint: disable=broad-except
@@ -222,8 +300,16 @@ class DuplicateScanMixin:
         if self.root:
             self.root.after(0, self._show_scan_progress_dialog)
 
-        # Scan all files
-        duplicates_found = self._batch_scan_duplicates(file_list)
+        # Scan all files. The queue worker waits on this scan with no
+        # timeout, so an unexpected failure must still release it.
+        try:
+            duplicates_found = self._batch_scan_duplicates(file_list)
+        except Exception as e:  # pylint: disable=broad-except
+            self.log(f"Duplicate scan failed: {e}", "ERROR", host="general")
+            if self.root:
+                self.root.after(0, self._close_scan_progress_dialog)
+            self._finish_scanning()
+            return
 
         # Mark all files as scanned
         for file_path in file_list:
@@ -311,7 +397,16 @@ class DuplicateScanMixin:
             # Create row for each duplicate file
             for file_path, hosts_dict in duplicates_dict.items():
                 filename = os.path.basename(file_path)
-                hosts = [h.capitalize() for h in hosts_dict.keys()]
+                found_on = [h.capitalize() for h, info in hosts_dict.items()
+                            if not info.get('check_failed')]
+                unchecked = [h.capitalize() for h, info in hosts_dict.items()
+                             if info.get('check_failed')]
+                host_notes = []
+                if found_on:
+                    host_notes.append(f"Duplicates on: {', '.join(found_on)}")
+                if unchecked:
+                    host_notes.append(
+                        f"Could not check: {', '.join(unchecked)}")
 
                 row_frame = tk.Frame(scrollable_frame, relief=tk.RIDGE, borderwidth=1, padx=10, pady=8)
                 row_frame.pack(fill=tk.X, padx=10, pady=5)
@@ -323,7 +418,7 @@ class DuplicateScanMixin:
                 name_label = tk.Label(info_frame, text=filename, font=("Arial", 9, "bold"), anchor=tk.W)
                 name_label.pack(anchor=tk.W)
 
-                hosts_label = tk.Label(info_frame, text=f"Duplicates on: {', '.join(hosts)}", font=("Arial", 8), fg="gray", anchor=tk.W)
+                hosts_label = tk.Label(info_frame, text=" | ".join(host_notes), font=("Arial", 8), fg="gray", anchor=tk.W)
                 hosts_label.pack(anchor=tk.W)
 
                 # Action dropdown

@@ -12,6 +12,12 @@ from pathlib import Path
 from typing import Dict, Optional, Tuple
 
 
+# Bump when the rule deciding which folders are cached changes, so entries
+# built under the old rule are rebuilt instead of reused until they expire.
+# 2: parent folders no longer need two dots in their name.
+CACHE_FORMAT_VERSION = 2
+
+
 class FolderCacheError(Exception):
     """Raised when the cache file cannot be read or written."""
 
@@ -95,6 +101,7 @@ def save_host_folders(cache_file: str, host: str, root_folder_id: str,
 
     cache_data[host] = {
         'timestamp': datetime.now().isoformat(),
+        'format_version': CACHE_FORMAT_VERSION,
         'root_folder_id': root_folder_id,
         'folders': folders,
     }
@@ -130,6 +137,9 @@ def get_valid_host_cache(cache_data: Optional[Dict], host: str,
         return None, "no cache"
 
     host_cache = cache_data[host]
+
+    if host_cache.get('format_version') != CACHE_FORMAT_VERSION:
+        return None, "cache format changed"
 
     try:
         cache_time = datetime.fromisoformat(host_cache.get('timestamp', ''))

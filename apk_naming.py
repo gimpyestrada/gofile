@@ -68,6 +68,30 @@ def parse_apk_filename(filename: str) -> Optional[Dict[str, str]]:
     }
 
 
+def is_package_folder_name(folder_name: Optional[str]) -> bool:
+    """
+    Tell whether a root-level folder name is a package's parent folder.
+
+    parse_apk_filename takes the package as everything before the first
+    hyphen, so a package name never contains one, while every version
+    folder does ('<package>-<version>'). Dots are not required: a package
+    such as 'worldscrossingacademy' has none, and an earlier rule demanding
+    two dots left those packages out of the folder map, so their duplicates
+    were never detected.
+
+    Parameters
+    ----------
+    folder_name : Optional[str]
+        Folder name as returned by the host.
+
+    Returns
+    -------
+    bool
+        True for a non-empty name without a hyphen.
+    """
+    return bool(folder_name) and '-' not in folder_name
+
+
 def normalize_version_folder_name(folder_name: str) -> str:
     """
     Normalize a version folder name by removing a trailing '-release'.

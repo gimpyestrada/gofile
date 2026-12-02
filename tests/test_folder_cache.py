@@ -17,6 +17,7 @@ def _entry(root_id="root1", age_hours=0, folders=None):
     """Build a host cache entry with a timestamp offset into the past."""
     return {
         "timestamp": (datetime.now() - timedelta(hours=age_hours)).isoformat(),
+        "format_version": folder_cache.CACHE_FORMAT_VERSION,
         "root_folder_id": root_id,
         "folders": folders if folders is not None else {},
     }
@@ -105,10 +106,29 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(reason, "no cache")
 
     def test_bad_timestamp_is_rejected_not_raised(self) -> None:
-        data = {"gofile": {"timestamp": "garbage", "root_folder_id": "root1"}}
+        data = {"gofile": {"timestamp": "garbage", "root_folder_id": "root1",
+                           "format_version": folder_cache.CACHE_FORMAT_VERSION}}
         entry, reason = folder_cache.get_valid_host_cache(data, "gofile", "root1", 24)
         self.assertIsNone(entry)
         self.assertEqual(reason, "unreadable timestamp")
+
+    def test_cache_from_older_rule_is_rebuilt(self) -> None:
+        """A fresh cache built before the dotless-package fix misses folders."""
+        stale = _entry(root_id="root1")
+        del stale["format_version"]
+        entry, reason = folder_cache.get_valid_host_cache(
+            {"gofile": stale}, "gofile", "root1", 24)
+        self.assertIsNone(entry)
+        self.assertEqual(reason, "cache format changed")
+
+    def test_saved_entry_is_valid(self) -> None:
+        """What save_host_folders writes must pass its own validation."""
+        path = os.path.join(tempfile.mkdtemp(), "cache.json")
+        self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
+        folder_cache.save_host_folders(path, "gofile", "root1", {})
+        entry, _ = folder_cache.get_valid_host_cache(
+            folder_cache.read_cache(path), "gofile", "root1", 24)
+        self.assertIsNotNone(entry)
 
 
 class ExtractParentFoldersTests(unittest.TestCase):

@@ -128,6 +128,11 @@ class GofileAPI:
         """
         Make an API request, retrying on rate limits and transient failures.
 
+        Every api.gofile.io call goes through here. Gofile enforces
+        undisclosed per-endpoint limits and bans IPs that keep hitting them,
+        so a 429 must always be followed by a pause, never an immediate
+        repeat or a silent failure.
+
         Args:
             method: HTTP method ('get', 'post', 'put', 'delete')
             url: Request URL
@@ -137,6 +142,12 @@ class GofileAPI:
         Returns:
             Response data
         """
+        # A 429 means the server did not act on the request, so any method
+        # may be reissued after one. A dropped connection or timeout gives
+        # no such guarantee: POST (createFolder, copy, ...) may already have
+        # run, and repeating it would create a second folder or copy.
+        retry_network_errors = method != 'post'
+
         for attempt in range(max_retries + 1):
             try:
                 response = self._execute_request(method, url, **kwargs)
@@ -151,6 +162,8 @@ class GofileAPI:
                     requests.exceptions.Timeout) as e:
                 # Only transient network faults are worth reissuing; an auth
                 # failure or a malformed request will fail identically.
+                if not retry_network_errors:
+                    raise GofileHTTPError(f"Request failed: {e}") from e
                 if attempt == max_retries:
                     raise GofileHTTPError(
                         f"Request failed after {max_retries} retries: {e}"
@@ -243,8 +256,7 @@ class GofileAPI:
         if public is not None:
             payload['public'] = public
 
-        response = self.session.post(url, json=payload, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('post', url, json=payload)
 
     def get_content(self,
                     content_id: str,
@@ -301,8 +313,7 @@ class GofileAPI:
             params['page'] = page
 
         url = f"{self.BASE_API_URL}/contents/{content_id}"
-        response = self.session.get(url, params=params, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('get', url, params=params)
 
     # ===== CONTENT OPERATIONS =====
 
@@ -335,8 +346,7 @@ class GofileAPI:
             'attributeValue': attribute_value
         }
 
-        response = self.session.put(url, json=payload, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('put', url, json=payload)
 
     def delete_content(self, content_ids: Union[str, List[str]]) -> Dict[str, Any]:
         """
@@ -355,8 +365,7 @@ class GofileAPI:
 
         payload = {'contentsId': content_ids}
 
-        response = self.session.delete(url, json=payload, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('delete', url, json=payload)
 
     def search_content(self,
                        folder_id: str,
@@ -397,8 +406,7 @@ class GofileAPI:
         if create_time_to is not None:
             params['createTimeTo'] = create_time_to
 
-        response = self.session.get(url, params=params, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('get', url, params=params)
 
     def copy_content(self,
                      content_ids: Union[str, List[str]],
@@ -431,8 +439,7 @@ class GofileAPI:
                 password = hashlib.sha256(password.encode()).hexdigest()
             payload['password'] = password
 
-        response = self.session.post(url, json=payload, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('post', url, json=payload)
 
     def move_content(self,
                      content_ids: Union[str, List[str]],
@@ -457,8 +464,7 @@ class GofileAPI:
             'folderId': destination_folder_id
         }
 
-        response = self.session.put(url, json=payload, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('put', url, json=payload)
 
     def import_content(self,
                        content_ids: Union[str, List[str]],
@@ -486,8 +492,7 @@ class GofileAPI:
                 password = hashlib.sha256(password.encode()).hexdigest()
             payload['password'] = password
 
-        response = self.session.post(url, json=payload, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('post', url, json=payload)
 
     # ===== DIRECT LINK OPERATIONS =====
 
@@ -532,8 +537,7 @@ class GofileAPI:
         if auth is not None:
             payload['auth'] = auth
 
-        response = self.session.post(url, json=payload, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('post', url, json=payload)
 
     def update_direct_link(self,
                           content_id: str,
@@ -579,8 +583,7 @@ class GofileAPI:
         if auth is not None:
             payload['auth'] = auth
 
-        response = self.session.put(url, json=payload, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('put', url, json=payload)
 
     def delete_direct_link(self,
                           content_id: str,
@@ -597,8 +600,7 @@ class GofileAPI:
         """
         url = f"{self.BASE_API_URL}/contents/{content_id}/directlinks/{direct_link_id}"
 
-        response = self.session.delete(url, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('delete', url)
 
     # ===== ACCOUNT OPERATIONS =====
 
@@ -638,8 +640,7 @@ class GofileAPI:
         """
         url = f"{self.BASE_API_URL}/accounts/getid"
 
-        response = self.session.get(url, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('get', url)
 
     def get_account_details(self, account_id: str) -> Dict[str, Any]:
         """
@@ -653,8 +654,7 @@ class GofileAPI:
         """
         url = f"{self.BASE_API_URL}/accounts/{account_id}"
 
-        response = self.session.get(url, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('get', url)
 
     def reset_token(self, account_id: str) -> Dict[str, Any]:
         """
@@ -672,8 +672,7 @@ class GofileAPI:
         """
         url = f"{self.BASE_API_URL}/accounts/{account_id}/resettoken"
 
-        response = self.session.post(url, timeout=self.timeout)
-        return self._handle_response(response)
+        return self._make_request_with_retry('post', url)
 
 
 # ===== UTILITY FUNCTIONS =====

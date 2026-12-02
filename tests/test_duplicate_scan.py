@@ -50,6 +50,7 @@ class DetectDuplicatesTests(unittest.TestCase):
         self.app = DragDropUploader()
         self.app.log = lambda *a, **k: None
         self.app.root = None
+        self.app.SCAN_LISTING_DELAY = 0
         self.app._find_existing_version_folder = lambda *a: "ver1"
 
         self.app.gofile_enabled = _Flag(False)

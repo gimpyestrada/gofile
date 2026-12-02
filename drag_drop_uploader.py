@@ -16,14 +16,18 @@ from collections import deque
 from urllib.parse import urlparse
 from tkinter import ttk, scrolledtext, messagebox
 from datetime import datetime
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 import threading
 from PIL import Image, UnidentifiedImageError
 import pystray
 from gofile_api import GofileAPIError
 from buzzheavier_api import BuzzheavierAPIError, NetworkException
 from config_loader import get_app_dir, load_config
-from apk_naming import normalize_version_folder_name, parse_apk_filename
+from apk_naming import (
+    is_package_folder_name,
+    normalize_version_folder_name,
+    parse_apk_filename,
+)
 from duplicate_scan import DuplicateScanMixin
 from host_workers import HostWorkersMixin
 from widgets import Tooltip
@@ -710,8 +714,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
                 folder_name = folder_data.get('name')
                 
                 # Check if it's a parent folder (package name without version)
-                is_parent = (folder_name.count('.') >= 2 and '-' not in folder_name)
-                if is_parent:
+                if is_package_folder_name(folder_name):
                     folder_structure_dict[folder_name] = folder_id
                     # Store in cache format
                     cache_folders[folder_id] = {
@@ -799,7 +802,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             time.sleep(self.API_FOLDER_CREATE_DELAY)
             return parent_id
 
-        except (KeyError, ValueError, RuntimeError) as e:
+        except (GofileAPIError, KeyError, ValueError, RuntimeError) as e:
             self.log(f"Error creating parent folder: {e}", "ERROR")
             return None
 
@@ -867,7 +870,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             time.sleep(self.API_FOLDER_CREATE_DELAY)
             return version_id
 
-        except (KeyError, ValueError, RuntimeError) as e:
+        except (GofileAPIError, KeyError, ValueError, RuntimeError) as e:
             self.log(f"Error with version folder: {e}", "ERROR")
             warning_msg = ("This may indicate the parent folder no longer "
                           "exists or the cache is stale")
@@ -893,7 +896,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             self.api.update_content(folder_id, 'public', 'true')
             time.sleep(self.API_FOLDER_UPDATE_DELAY)
             return True
-        except (KeyError, ValueError, RuntimeError) as e:
+        except (GofileAPIError, KeyError, ValueError, RuntimeError) as e:
             self.log(f"Error making folder public: {e}", "ERROR")
             return False
 
@@ -923,7 +926,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             else:
                 return None
 
-        except (KeyError, ValueError, RuntimeError) as e:
+        except (GofileAPIError, KeyError, ValueError, RuntimeError) as e:
             self.log(f"Error getting folder link: {e}", "ERROR")
             return None
 
@@ -1069,14 +1072,23 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
                 webbrowser.open(url)
         return "break"
 
-    def _find_existing_version_folder(self, parent_id: str, version_folder_name: str, alt_version_names: Optional[List[str]] = None) -> Optional[str]:
+    def _find_existing_version_folder(
+        self,
+        parent_id: str,
+        version_folder_name: str,
+        alt_version_names: Optional[List[str]] = None,
+        parent_contents: Optional[Dict] = None,
+    ) -> Optional[str]:
         """
         Return version folder ID if it already exists under the parent; do not create.
 
-        Checks both normalized and legacy names when provided.
+        Checks both normalized and legacy names when provided. Pass
+        parent_contents when the listing is already in hand, so the batch
+        scan does not list the same parent once per file.
         """
         try:
-            parent_contents = self.api.get_content(parent_id)
+            if parent_contents is None:
+                parent_contents = self.api.get_content(parent_id)
             children = parent_contents.get('children', {})
 
             candidate_names = [version_folder_name]
@@ -1091,6 +1103,42 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             return None
         except (RuntimeError, KeyError, ValueError, OSError, IOError):
             return None
+
+    @staticmethod
+    def _summarize_upload_states(states: List[str]) -> Tuple[str, str]:
+        """
+        Turn per-host upload states into a log level and summary line.
+
+        Skipped hosts (duplicate or disabled) are left out of the count: a
+        file skipped everywhere as a duplicate did what was asked and must
+        not be reported as "Upload failed on all enabled hosts".
+
+        Parameters
+        ----------
+        states : List[str]
+            One of 'success', 'skipped' or 'failed' per host.
+
+        Returns
+        -------
+        Tuple[str, str]
+            Log level and the summary message.
+        """
+        succeeded = states.count('success')
+        failed = states.count('failed')
+        attempted = succeeded + failed
+
+        def hosts(count: int) -> str:
+            return f"host{'s' if count != 1 else ''}"
+
+        if attempted == 0:
+            return "INFO", "Nothing uploaded - skipped on every host"
+        if failed == 0:
+            return "SUCCESS", f"Upload complete to {succeeded} {hosts(succeeded)}!"
+        if succeeded > 0:
+            return ("WARNING",
+                    f"Upload complete to {succeeded}/{attempted} "
+                    f"{hosts(attempted)} (check logs)")
+        return "ERROR", f"Upload failed on all {attempted} attempted {hosts(attempted)}"
 
     def upload_file(self, file_path: str) -> None:
         """
@@ -1212,11 +1260,14 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             pixeldrain_link = None
             apkadmin_link = None
 
-            # Track status for each host: 'success', 'skipped', or 'failed'
-            gofile_state = 'skipped'
-            buzzheavier_state = 'skipped'
-            pixeldrain_state = 'skipped'
-            apkadmin_state = 'skipped'
+            # Track status for each host: 'success', 'skipped', or 'failed'.
+            # Default to 'failed': only the duplicate and disabled branches
+            # set 'skipped' on purpose, so a worker that crashed or an
+            # enabled host that never connected is not reported as skipped.
+            gofile_state = 'failed'
+            buzzheavier_state = 'failed'
+            pixeldrain_state = 'failed'
+            apkadmin_state = 'failed'
 
             def upload_gofile():
                 nonlocal gofile_link, gofile_state
@@ -1310,30 +1361,13 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             buzzheavier_status = format_status(buzzheavier_state)
             pixeldrain_status = format_status(pixeldrain_state)
             
-            # Count enabled hosts
-            enabled_count = sum([
-                bool(self.gofile_enabled and self.gofile_enabled.get()),
-                bool(self.buzzheavier_enabled and self.buzzheavier_enabled.get()),
-                bool(self.pixeldrain_enabled and self.pixeldrain_enabled.get()),
-                bool(self.apkadmin_enabled and self.apkadmin_enabled.get()),
-            ])
-            success_count = sum([bool(gofile_link), bool(buzzheavier_link), bool(pixeldrain_link), bool(apkadmin_link)])
-
-            # Log status with appropriate color coding
             status_line = f"Gofile: {gofile_status} | Buzzheavier: {buzzheavier_status} | Pixeldrain: {pixeldrain_status} | Apkadmin: {format_status(apkadmin_state)}"
-            if success_count == enabled_count:
-                self.log(status_line, "SUCCESS", host="general")
-            elif success_count > 0:
-                self.log(status_line, "WARNING", host="general")
-            else:
-                self.log(status_line, "ERROR", host="general")
-            
-            if success_count == enabled_count:
-                self.log(f"Upload complete to {success_count} host{'s' if success_count != 1 else ''}!", "SUCCESS", host="general")
-            elif success_count > 0:
-                self.log(f"Upload complete to {success_count}/{enabled_count} host{'s' if enabled_count != 1 else ''} (check logs)", "WARNING", host="general")
-            else:
-                self.log(f"Upload failed on all enabled host{'s' if enabled_count != 1 else ''}", "ERROR", host="general")
+            level, summary = self._summarize_upload_states([
+                gofile_state, buzzheavier_state, pixeldrain_state,
+                apkadmin_state,
+            ])
+            self.log(status_line, level, host="general")
+            self.log(summary, level, host="general")
             self.log("=" * 50, host="general")
             
             self.update_status("Ready - Drop APK file here")
@@ -1440,30 +1474,44 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
         if not was_processing:
             self._start_queue_worker()
 
+    def _wait_for_duplicate_scan(self) -> None:
+        """
+        Block until the duplicate scan and the user's dialog choices finish.
+
+        There is deliberately no timeout. A 30-file scan plus the time
+        spent in the decision dialog regularly ran past the old 30 s limit;
+        the queue then uploaded files before their Skip decisions existed
+        and ran Gofile calls in parallel with the scan, compounding 429s.
+        Every scan exit path calls _finish_scanning, and Abort releases the
+        wait, so this cannot hang.
+        """
+        if not self.scanning_in_progress:
+            return
+
+        self.log("Waiting for duplicate scan to complete...", "INFO", host="general")
+        while not self.scan_complete_event.wait(timeout=1.0):
+            if self.abort_uploading:
+                return
+        self.log("Duplicate scan complete, starting uploads", "INFO", host="general")
+
     def _process_upload_queue(self) -> None:
         """Drain the upload queue one file at a time."""
         batch_cleared = False
         total_files = 0
         processed_files = 0
 
-        # Wait for any ongoing duplicate scan to complete (with timeout)
-        scan_was_in_progress = self.scanning_in_progress
-        if scan_was_in_progress:
-            self.log("Waiting for duplicate scan to complete...", "INFO", host="general")
-            # Wait with 30 second timeout to prevent indefinite hang
-            if not self.scan_complete_event.wait(timeout=30.0):
-                self.log("Scan timeout - proceeding with upload", "WARNING", host="general")
-                with self.queue_lock:
-                    self.scanning_in_progress = False
-            else:
-                self.log("Duplicate scan complete, starting uploads", "INFO", host="general")
-
         try:
-            with self.queue_lock:
-                total_files = len(self.upload_queue)
-            
             while True:
+                # Checked before every file, not once up front: files dropped
+                # mid-queue start a new scan whose decisions must land
+                # before those files are processed.
+                self._wait_for_duplicate_scan()
+
                 with self.queue_lock:
+                    # Counted after the wait so files the dialog's Cancel
+                    # removed are not included.
+                    total_files = max(total_files,
+                                      processed_files + len(self.upload_queue))
                     if self.abort_uploading:
                         self.queue_processing = False
                         self.log("Upload aborted by user", "WARNING", host="general")

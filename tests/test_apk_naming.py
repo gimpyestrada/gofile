@@ -7,9 +7,35 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from apk_naming import (  # noqa: E402
+    is_package_folder_name,
     normalize_version_folder_name,
     parse_apk_filename,
 )
+
+
+class IsPackageFolderNameTests(unittest.TestCase):
+    """Root folders are package folders exactly when they have no hyphen."""
+
+    def test_dotted_package(self) -> None:
+        self.assertTrue(is_package_folder_name("com.estrada777.boat"))
+
+    def test_dotless_package(self) -> None:
+        """Was rejected by the old two-dot rule, hiding its duplicates."""
+        self.assertTrue(is_package_folder_name("worldscrossingacademy"))
+
+    def test_version_folder_is_not_a_package(self) -> None:
+        self.assertFalse(is_package_folder_name("com.estrada777.boat-1.1.1"))
+
+    def test_empty_or_missing_name(self) -> None:
+        self.assertFalse(is_package_folder_name(""))
+        self.assertFalse(is_package_folder_name(None))
+
+    def test_matches_what_the_parser_extracts(self) -> None:
+        """Any package the parser yields must be recognized as a folder."""
+        for filename in ("worldscrossingacademy-1.6.0.8-release.apk",
+                         "com.app.name-1.0-release.apk"):
+            package = parse_apk_filename(filename)["package"]
+            self.assertTrue(is_package_folder_name(package), package)
 
 
 class ParseApkFilenameTests(unittest.TestCase):

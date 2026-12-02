@@ -319,7 +319,10 @@ class HostWorkersMixin:
                 self.log("-" * 25, host="gofile")
                 return None
 
-        except (RuntimeError, KeyError) as e:
+        except (GofileAPIError, RuntimeError, KeyError) as e:
+            # GofileAPIError covers a 429 that outlasted backoff. Uncaught,
+            # it killed this thread and the summary reported the host as
+            # SKIPPED instead of FAILED.
             self.log(f"Upload failed: {e}", "ERROR", host="gofile")
             self._update_status_emoji("gofile", "🔴")
             self.log("-" * 25, host="gofile")
