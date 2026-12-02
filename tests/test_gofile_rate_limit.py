@@ -56,6 +56,15 @@ class GofileRetryTests(unittest.TestCase):
         self.assertEqual(self.api.session.get.call_count, 2)
         self.sleep.assert_called_once()
 
+    def test_backoff_is_reported_to_callback(self) -> None:
+        """A windowed build has no console; the GUI needs the notice."""
+        notices = []
+        self.api.on_rate_limit = lambda *args: notices.append(args)
+        self.api.session.get = mock.Mock(
+            side_effect=[_response(429), _response(200)])
+        self.api.get_content("folder")
+        self.assertEqual(notices, [(5, 1, 3)])
+
     def test_persistent_429_raises_rate_limit(self) -> None:
         """After the retries run out the caller sees RateLimitException."""
         self.api.session.get = mock.Mock(return_value=_response(429))
@@ -97,19 +106,27 @@ class _Flag:
 class _CountingGofileAPI:
     """Records each folder listed; parent holds a version folder."""
 
-    def __init__(self, fail_with=None):
+    def __init__(self, fail_with=None, nest_files=False):
         self.calls = []
         self.fail_with = fail_with
+        self.nest_files = nest_files
 
-    def get_content(self, content_id):
+    def get_content(self, content_id, max_depth=None):
         self.calls.append(content_id)
         if self.fail_with:
             raise self.fail_with
         if content_id == "parent1":
-            return {"children": {
+            versions = {
                 "ver1": {"type": "folder", "name": "com.a-1.0"},
                 "ver2": {"type": "folder", "name": "com.a-2.0"},
-            }}
+            }
+            if self.nest_files and max_depth == 2:
+                # What Gofile returns for maxdepth=2 (checked against the
+                # live API): each version folder carries its own files.
+                versions["ver1"]["children"] = {
+                    "f1": {"type": "file", "name": "com.a-1.0-release.apk"}}
+                versions["ver2"]["children"] = {}
+            return {"children": versions}
         return {"children": {}}
 
 
@@ -135,6 +152,15 @@ class ScanListingTests(unittest.TestCase):
         self.app._batch_scan_duplicates(
             ["com.a-1.0-release.apk", "com.a-2.0-release.apk"])
         self.assertEqual(self.app.api.calls.count("parent1"), 1)
+
+    def test_one_listing_per_package_when_files_are_nested(self) -> None:
+        """maxdepth=2 answers folder and file questions in one call."""
+        self.app.api = _CountingGofileAPI(nest_files=True)
+        found = self.app._batch_scan_duplicates(
+            ["com.a-1.0-release.apk", "com.a-2.0-release.apk"])
+        self.assertEqual(self.app.api.calls, ["parent1"])
+        self.assertEqual(found["com.a-1.0-release.apk"]["gofile"]["file_id"], "f1")
+        self.assertIsNone(found["com.a-2.0-release.apk"]["gofile"]["file_id"])
 
     def test_rate_limited_check_is_reported_not_hidden(self) -> None:
         """A failed lookup must reach the dialog, not read as 'no dup'."""

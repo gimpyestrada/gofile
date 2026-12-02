@@ -27,7 +27,7 @@ class _GofileAPI:
     def __init__(self, children):
         self.children = children
 
-    def get_content(self, _content_id):
+    def get_content(self, _content_id, **_kwargs):
         return {"children": self.children}
 
 

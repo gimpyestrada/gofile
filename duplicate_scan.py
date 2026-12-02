@@ -34,6 +34,7 @@ class DuplicateScanMixin:
         api,
         folder_id: str,
         listing_cache: Optional[Dict[Tuple[str, str], Dict[str, Any]]],
+        **get_kwargs: Any,
     ) -> Dict[str, Any]:
         """
         List a folder, reusing a listing already fetched in this scan.
@@ -53,6 +54,8 @@ class DuplicateScanMixin:
             Folder to list.
         listing_cache : Optional[Dict]
             Per-batch cache; None fetches without caching.
+        **get_kwargs
+            Extra arguments for get_content, e.g. max_depth for Gofile.
 
         Returns
         -------
@@ -63,7 +66,7 @@ class DuplicateScanMixin:
         if listing_cache is not None and key in listing_cache:
             return listing_cache[key]
 
-        contents = api.get_content(folder_id)
+        contents = api.get_content(folder_id, **get_kwargs)
         time.sleep(self.SCAN_LISTING_DELAY)
 
         if listing_cache is not None:
@@ -99,23 +102,37 @@ class DuplicateScanMixin:
             file_id = None
             try:
                 if folder_id:
+                    # max_depth=2 nests each version folder's files in the
+                    # parent listing, so one call per package answers both
+                    # "does the version folder exist" and "is the file in
+                    # it" - half the calls of listing them separately.
                     parent_contents = self._cached_listing(
-                        'gofile', self.api, folder_id, listing_cache)
+                        'gofile', self.api, folder_id, listing_cache,
+                        max_depth=2)
                     version_id = self._find_existing_version_folder(
                         folder_id, version_folder_name, alt_names,
                         parent_contents)
                     if version_id:
-                        contents = self._cached_listing(
-                            'gofile', self.api, version_id, listing_cache)
-                        for cid, cdata in contents.get('children', {}).items():
+                        version_entry = parent_contents.get(
+                            'children', {}).get(version_id, {})
+                        files = version_entry.get('children')
+                        if files is None:
+                            # Not nested (depth ignored): list it directly.
+                            files = self._cached_listing(
+                                'gofile', self.api, version_id,
+                                listing_cache).get('children', {})
+                        for cid, cdata in files.items():
                             if cdata.get('type') == 'file' and cdata.get('name') == filename:
                                 file_id = cid
                                 break
                 if version_id or file_id:
                     results['gofile'] = {'folder_id': version_id, 'file_id': file_id}
             except GofileAPIError as e:
-                self.log(f"Could not check {filename} for duplicates: {e}",
-                         "WARNING", host="gofile")
+                # General too: the Gofile pane is cleared when the queue
+                # starts, which erased this before it could be read.
+                for log_host in ("gofile", "general"):
+                    self.log(f"Gofile: could not check {filename} for "
+                             f"duplicates: {e}", "WARNING", host=log_host)
                 results['gofile'] = {'folder_id': version_id, 'file_id': None,
                                      'check_failed': True}
             except (RuntimeError, KeyError, ValueError, OSError, IOError):

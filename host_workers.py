@@ -57,7 +57,8 @@ class HostWorkersMixin:
         """
         try:
             self.log("Connecting to Gofile...", host="gofile")
-            self.api = GofileAPI(api_token=self.config.api_token)
+            self.api = GofileAPI(api_token=self.config.api_token,
+                                 on_rate_limit=self._log_gofile_rate_limit)
 
             account_details = self.api.get_account_details(self.config.account_id)
             self.root_folder_id = account_details.get('rootFolder')
@@ -205,6 +206,20 @@ class HostWorkersMixin:
         except Exception as e:  # pylint: disable=broad-except
             self.log(f"Unexpected error connecting to Apkadmin: {e}", "ERROR", host="apkadmin")
             return False
+
+    def _log_gofile_rate_limit(self, wait_seconds: int, retry: int,
+                               max_retries: int) -> None:
+        """
+        Report a Gofile backoff wait in the app's logs.
+
+        Written to General as well as Gofile: the Gofile pane is cleared
+        when the first queued file starts, which erased every notice from
+        the duplicate scan before it could be read.
+        """
+        message = (f"Gofile rate limit (429) - waiting {wait_seconds}s "
+                   f"before retry {retry}/{max_retries}")
+        self.log(message, "WARNING", host="gofile")
+        self.log(message, "WARNING", host="general")
 
     def _warn_apkadmin_cookies_expired(self) -> None:
         """

@@ -7,7 +7,7 @@ Supports file uploads, folder management, content operations, and more.
 import hashlib
 import time
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 
 import requests
 from requests_toolbelt import MultipartEncoder
@@ -53,7 +53,9 @@ class GofileAPI:
         'sa-sao': 'https://upload-sa-sao.gofile.io',
     }
 
-    def __init__(self, api_token: Optional[str] = None, timeout: int = 30, upload_stall_timeout: int = 120):
+    def __init__(self, api_token: Optional[str] = None, timeout: int = 30,
+                 upload_stall_timeout: int = 120,
+                 on_rate_limit: Optional[Callable[[int, int, int], None]] = None):
         """
         Initialize the Gofile API client.
 
@@ -61,10 +63,14 @@ class GofileAPI:
             api_token: Your Gofile API token (optional for guest uploads)
             timeout: Request timeout in seconds for non-upload requests (default: 30)
             upload_stall_timeout: Seconds of no upload progress before timing out (default: 120)
+            on_rate_limit: Called as (wait_seconds, retry_number, max_retries)
+                before each backoff wait. Without it the notice is printed,
+                which a windowed build (no console) silently discards.
         """
         self.api_token = api_token
         self.timeout = timeout
         self.upload_stall_timeout = upload_stall_timeout
+        self.on_rate_limit = on_rate_limit
         self.session = requests.Session()
         if api_token:
             self.session.headers.update({
@@ -118,7 +124,10 @@ class GofileAPI:
         """
         if attempt < max_retries:
             wait_time = (2 ** attempt) * BACKOFF_BASE_SECONDS
-            print(f"⚠ Rate limit (429) - Waiting {wait_time}s before retry {attempt + 1}/{max_retries}...")
+            if self.on_rate_limit:
+                self.on_rate_limit(wait_time, attempt + 1, max_retries)
+            else:
+                print(f"⚠ Rate limit (429) - Waiting {wait_time}s before retry {attempt + 1}/{max_retries}...")
             time.sleep(wait_time)
             return True
 
