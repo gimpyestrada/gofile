@@ -17,5 +17,8 @@
   "gofile_enabled": true,
   "buzzheavier_enabled": true,
   "pixeldrain_enabled": true,
-  "apkadmin_enabled": false
+  "apkadmin_enabled": false,
+
+  "_comment_theme": "Window colors: system (follow Windows), light or dark",
+  "theme": "system"
 }

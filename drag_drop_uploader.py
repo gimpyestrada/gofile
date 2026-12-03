@@ -14,7 +14,7 @@ import tkinter as tk
 import webbrowser
 from collections import deque
 from urllib.parse import urlparse
-from tkinter import ttk, scrolledtext, messagebox
+from tkinter import ttk, messagebox
 from datetime import datetime
 from typing import Callable, Dict, List, Optional, Tuple
 import threading
@@ -30,8 +30,9 @@ from apk_naming import (
 )
 from duplicate_scan import DuplicateScanMixin
 from host_workers import HostWorkersMixin
-from widgets import Tooltip
+from widgets import ThemedScrolledText, Tooltip
 from settings_dialog import SettingsDialog
+import theme
 import folder_cache
 
 
@@ -319,7 +320,8 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
                        level: str) -> None:
         """Insert one line into a log widget. Must run on the GUI thread."""
         if "url" not in log_widget.tag_names():
-            log_widget.tag_config("url", foreground="blue", underline=True)
+            log_widget.tag_config("url", foreground=theme.color("link"),
+                                  underline=True)
             log_widget.tag_bind("url", "<Button-1>", self._open_url_from_event, add="+")
             log_widget.tag_bind("url", "<Enter>", lambda e: e.widget.config(cursor="hand2"), add="+")
             log_widget.tag_bind("url", "<Leave>", lambda e: e.widget.config(cursor=""), add="+")
@@ -481,8 +483,22 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
 
         SettingsDialog(self.root, self.config, on_saved=self._on_settings_saved)
 
+    def _read_theme_setting(self) -> str:
+        """
+        Read the theme setting from config.json.
+
+        Runs at startup before the API thread has loaded the config, so it
+        reads the file itself. A missing or broken config falls back to the
+        default; initialize_api reports that problem properly later.
+        """
+        try:
+            return load_config().get(theme.THEME_KEY, theme.DEFAULT_THEME)
+        except (OSError, ValueError):
+            return theme.DEFAULT_THEME
+
     def _on_settings_saved(self) -> None:
         """Refresh host toggles and offer to reconnect with the new values."""
+        theme.apply_theme(self.root, self._read_theme_setting())
         self.load_host_settings()
         self.update_visibility()
 
@@ -937,16 +953,17 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
 
     def _update_status_emoji(self, host: str, emoji: str) -> None:
         """Thread-safe helper to update status indicator with color."""
-        # Map emoji to colored text
+        # Map emoji to colored text. Named label styles rather than fixed
+        # colors, so an indicator recolors itself when the theme changes.
         if emoji == "🟢":
             indicator = "✓"
-            color = "green"
+            style = "Success.TLabel"
         elif emoji == "🔴":
             indicator = "✗"
-            color = "red"
+            style = "Error.TLabel"
         else:  # "⏳"
             indicator = "⟳"
-            color = "orange"
+            style = "Pending.TLabel"
 
         # Reaching a terminal state means this host's transfer is over, so the
         # progress bar should not linger at whatever percentage it stopped at.
@@ -955,16 +972,16 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
 
         if host == "gofile" and self.gofile_status_indicator:
             self.root.after(0, lambda: self.gofile_status_indicator.config(
-                text=indicator, foreground=color))
+                text=indicator, style=style))
         elif host == "buzzheavier" and self.buzzheavier_status_indicator:
             self.root.after(0, lambda: self.buzzheavier_status_indicator.config(
-                text=indicator, foreground=color))
+                text=indicator, style=style))
         elif host == "pixeldrain" and self.pixeldrain_status_indicator:
             self.root.after(0, lambda: self.pixeldrain_status_indicator.config(
-                text=indicator, foreground=color))
+                text=indicator, style=style))
         elif host == "apkadmin" and self.apkadmin_status_indicator:
             self.root.after(0, lambda: self.apkadmin_status_indicator.config(
-                text=indicator, foreground=color))
+                text=indicator, style=style))
 
     def _create_host_progress_bar(self, host: str, parent) -> None:
         """
@@ -1813,9 +1830,9 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             except tk.TclError:
                 pass
 
-            # Style
-            style = ttk.Style()
-            style.theme_use('clam')
+            # Style. Applied before any widget exists, so every plain Tk
+            # widget below starts from the theme's option-database colors.
+            theme.apply_theme(self.root, self._read_theme_setting())
 
             # Configure root grid
             self.root.columnconfigure(0, weight=1)
@@ -1905,7 +1922,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             gofile_status_frame = self.gofile_status_frame
             
             self.gofile_status_indicator = ttk.Label(gofile_status_frame, text="⟳",
-                                                      font=('Arial', 9, 'bold'), foreground="orange")
+                                                      font=('Arial', 9, 'bold'), style="Pending.TLabel")
             self.gofile_status_indicator.grid(row=0, column=0, sticky=tk.W)
 
             self.gofile_status_label = ttk.Label(gofile_status_frame, text=" Gofile:",
@@ -1941,7 +1958,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             buzzheavier_status_frame = self.buzzheavier_status_frame
             
             self.buzzheavier_status_indicator = ttk.Label(buzzheavier_status_frame, text="⟳",
-                                                            font=('Arial', 9, 'bold'), foreground="orange")
+                                                            font=('Arial', 9, 'bold'), style="Pending.TLabel")
             self.buzzheavier_status_indicator.grid(row=0, column=0, sticky=tk.W)
 
             self.buzzheavier_status_label = ttk.Label(buzzheavier_status_frame, text=" Buzzheavier:",
@@ -1976,7 +1993,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             pixeldrain_status_frame = self.pixeldrain_status_frame
             
             self.pixeldrain_status_indicator = ttk.Label(pixeldrain_status_frame, text="⟳",
-                                                           font=('Arial', 9, 'bold'), foreground="orange")
+                                                           font=('Arial', 9, 'bold'), style="Pending.TLabel")
             self.pixeldrain_status_indicator.grid(row=0, column=0, sticky=tk.W)
 
             self.pixeldrain_status_label = ttk.Label(pixeldrain_status_frame, text=" Pixeldrain:",
@@ -2011,7 +2028,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             apkadmin_status_frame = self.apkadmin_status_frame
 
             self.apkadmin_status_indicator = ttk.Label(apkadmin_status_frame, text="⏳",
-                                                        font=('Arial', 9, 'bold'), foreground="orange")
+                                                        font=('Arial', 9, 'bold'), style="Pending.TLabel")
             self.apkadmin_status_indicator.grid(row=0, column=0, sticky=tk.W)
 
             self.apkadmin_status_label = ttk.Label(apkadmin_status_frame, text=" Apkadmin:",
@@ -2093,67 +2110,67 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             self.gofile_log_label = ttk.Label(self.log_frame, text="Gofile", font=('Arial', 9, 'bold'))
             self.gofile_log_label.grid(row=0, column=0, sticky=tk.W, pady=(0, 5))
 
-            self.gofile_log_text = scrolledtext.ScrolledText(self.log_frame, height=15,
+            self.gofile_log_text = ThemedScrolledText(self.log_frame, height=15,
                                                              font=('Consolas', 8),
                                                              wrap=tk.WORD)
             self.gofile_log_text.grid(row=1, column=0, sticky=(tk.W, tk.E, tk.N, tk.S), padx=(0, 5))
             self.log_text = self.gofile_log_text  # Backward compatibility
 
             # Color tags for Gofile log
-            self.gofile_log_text.tag_config("success", foreground="green")
-            self.gofile_log_text.tag_config("error", foreground="red")
+            self.gofile_log_text.tag_config("success", foreground=theme.color("success"))
+            self.gofile_log_text.tag_config("error", foreground=theme.color("error"))
 
             # Buzzheavier log column
             self.buzzheavier_log_label = ttk.Label(self.log_frame, text="Buzzheavier", font=('Arial', 9, 'bold'))
             self.buzzheavier_log_label.grid(row=0, column=1, sticky=tk.W, pady=(0, 5))
 
-            self.buzzheavier_log_text = scrolledtext.ScrolledText(self.log_frame, height=15,
+            self.buzzheavier_log_text = ThemedScrolledText(self.log_frame, height=15,
                                                                   font=('Consolas', 8),
                                                                   wrap=tk.WORD)
             self.buzzheavier_log_text.grid(row=1, column=1, sticky=(tk.W, tk.E, tk.N, tk.S))
 
             # Color tags for Buzzheavier log
-            self.buzzheavier_log_text.tag_config("success", foreground="green")
-            self.buzzheavier_log_text.tag_config("error", foreground="red")
+            self.buzzheavier_log_text.tag_config("success", foreground=theme.color("success"))
+            self.buzzheavier_log_text.tag_config("error", foreground=theme.color("error"))
             
             # Pixeldrain log column
             self.pixeldrain_log_label = ttk.Label(self.log_frame, text="Pixeldrain", font=('Arial', 9, 'bold'))
             self.pixeldrain_log_label.grid(row=0, column=2, sticky=tk.W, pady=(0, 5))
 
-            self.pixeldrain_log_text = scrolledtext.ScrolledText(self.log_frame, height=15,
+            self.pixeldrain_log_text = ThemedScrolledText(self.log_frame, height=15,
                                                                   font=('Consolas', 8),
                                                                   wrap=tk.WORD)
             self.pixeldrain_log_text.grid(row=1, column=2, sticky=(tk.W, tk.E, tk.N, tk.S))
 
             # Color tags for Pixeldrain log
-            self.pixeldrain_log_text.tag_config("success", foreground="green")
-            self.pixeldrain_log_text.tag_config("error", foreground="red")
+            self.pixeldrain_log_text.tag_config("success", foreground=theme.color("success"))
+            self.pixeldrain_log_text.tag_config("error", foreground=theme.color("error"))
 
             # Apkadmin log column
             self.apkadmin_log_label = ttk.Label(self.log_frame, text="Apkadmin", font=('Arial', 9, 'bold'))
             self.apkadmin_log_label.grid(row=0, column=3, sticky=tk.W, pady=(0, 5))
 
-            self.apkadmin_log_text = scrolledtext.ScrolledText(self.log_frame, height=15,
+            self.apkadmin_log_text = ThemedScrolledText(self.log_frame, height=15,
                                                                font=('Consolas', 8),
                                                                wrap=tk.WORD)
             self.apkadmin_log_text.grid(row=1, column=3, sticky=(tk.W, tk.E, tk.N, tk.S))
 
             # Color tags for Apkadmin log
-            self.apkadmin_log_text.tag_config("success", foreground="green")
-            self.apkadmin_log_text.tag_config("error", foreground="red")
+            self.apkadmin_log_text.tag_config("success", foreground=theme.color("success"))
+            self.apkadmin_log_text.tag_config("error", foreground=theme.color("error"))
 
             # General log (bottom row, spanning all columns)
             self.general_log_label = ttk.Label(self.log_frame, text="General", font=('Arial', 9, 'bold'))
             self.general_log_label.grid(row=2, column=0, columnspan=4, sticky=tk.W, pady=(10, 5))
 
-            self.general_log_text = scrolledtext.ScrolledText(self.log_frame, height=8,
+            self.general_log_text = ThemedScrolledText(self.log_frame, height=8,
                                                               font=('Consolas', 8),
                                                               wrap=tk.WORD)
             self.general_log_text.grid(row=3, column=0, columnspan=4, sticky=(tk.W, tk.E, tk.N, tk.S))
 
             # Color tags for General log
-            self.general_log_text.tag_config("success", foreground="green")
-            self.general_log_text.tag_config("error", foreground="red")
+            self.general_log_text.tag_config("success", foreground=theme.color("success"))
+            self.general_log_text.tag_config("error", foreground=theme.color("error"))
 
             # Start draining worker-thread GUI updates before any thread runs
             self.root.after(self.GUI_QUEUE_POLL_MS, self._pump_gui_queue)

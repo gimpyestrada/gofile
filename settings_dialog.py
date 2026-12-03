@@ -10,6 +10,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable, Dict, List, NamedTuple, Optional
 
+import theme
 from apkadmin_guide import open_apkadmin_setup_guide
 
 
@@ -73,6 +74,7 @@ class SettingsDialog:
             field.key for host in HOSTS for field in host.fields if field.secret
         }
         self.show_secrets = tk.BooleanVar(value=False)
+        self.theme_var = tk.StringVar()
 
         current = self._load_current()
 
@@ -134,6 +136,16 @@ class SettingsDialog:
             row=row, column=1, sticky=tk.W, pady=(10, 0))
         row += 1
 
+        ttk.Label(frame, text="Theme:").grid(
+            row=row, column=0, sticky=tk.W, pady=(14, 0))
+        setting = theme.normalize_setting(current.get(theme.THEME_KEY))
+        self.theme_var.set(setting.capitalize())
+        ttk.Combobox(frame, textvariable=self.theme_var, state="readonly",
+                     width=12,
+                     values=[c.capitalize() for c in theme.THEME_CHOICES]
+                     ).grid(row=row, column=1, sticky=tk.W, pady=(14, 0))
+        row += 1
+
         footer = ttk.Frame(frame)
         footer.grid(row=row, column=0, columnspan=2, pady=(14, 0), sticky=(tk.W, tk.E))
         footer.columnconfigure(0, weight=1)
@@ -174,6 +186,7 @@ class SettingsDialog:
         """Read the form back into config values."""
         values = {key: entry.get().strip() for key, entry in self.entries.items()}
         values.update({key: var.get() for key, var in self.enabled_vars.items()})
+        values[theme.THEME_KEY] = theme.normalize_setting(self.theme_var.get())
         return values
 
     def validate(self, values: Dict) -> Optional[str]:

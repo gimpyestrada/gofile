@@ -1,6 +1,9 @@
 """Small reusable Tkinter widgets."""
 
 import tkinter as tk
+from tkinter import scrolledtext, ttk
+
+import theme
 
 
 class Tooltip:
@@ -38,8 +41,9 @@ class Tooltip:
         tw.wm_overrideredirect(True)
         tw.wm_geometry(f"+{x}+{y}")
 
-        label = tk.Label(tw, text=self.text, background="lightyellow",
-                         relief=tk.SOLID, borderwidth=1, font=("Arial", 8))
+        label = tk.Label(tw, text=self.text, relief=tk.SOLID, borderwidth=1,
+                         font=("Arial", 8))
+        theme.set_role(label, "tooltip")
         label.pack(ipadx=5, ipady=2)
 
     def hidetip(self, _event=None) -> None:
@@ -48,3 +52,25 @@ class Tooltip:
         self.tipwindow = None
         if tw:
             tw.destroy()
+
+
+class ThemedScrolledText(scrolledtext.ScrolledText):
+    """
+    ScrolledText with a ttk scrollbar.
+
+    The stock ScrolledText uses a plain Tk scrollbar, which on Windows is
+    drawn natively and ignores color options, so it would stay light in
+    dark mode. A ttk scrollbar follows the ttk style instead.
+    """
+
+    def __init__(self, master=None, **kw):
+        """Build the text widget, then swap in a ttk scrollbar."""
+        super().__init__(master, **kw)
+        self.vbar.destroy()
+        self.vbar = ttk.Scrollbar(self.frame, orient=tk.VERTICAL,
+                                  command=self.yview)
+        # Pack ahead of the text so the scrollbar keeps its width when
+        # the window is narrow, as the stock layout does. The text's own
+        # path is self._w: ScrolledText's str() gives its outer frame's.
+        self.vbar.pack(side=tk.RIGHT, fill=tk.Y, before=self._w)
+        self.configure(yscrollcommand=self.vbar.set)

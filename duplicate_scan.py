@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any, Dict, List, Optional, Tuple
 
+import theme
 from gofile_api import GofileAPIError
 
 
@@ -288,7 +289,8 @@ class DuplicateScanMixin:
         self.scan_status_label = tk.Label(frame, text="Scanning for duplicates...", font=("Arial", 10))
         self.scan_status_label.pack(pady=(0, 10))
 
-        self.scan_file_label = tk.Label(frame, text="", font=("Arial", 9), fg="gray")
+        self.scan_file_label = tk.Label(frame, text="", font=("Arial", 9))
+        theme.set_role(self.scan_file_label, "muted")
         self.scan_file_label.pack()
 
     def _update_scan_progress(self, current: int, total: int, filename: str):
@@ -396,7 +398,9 @@ class DuplicateScanMixin:
 
             # Scrollable frame for file list
             canvas = tk.Canvas(dialog)
-            scrollbar = tk.Scrollbar(dialog, orient="vertical", command=canvas.yview)
+            # ttk, because a plain Tk scrollbar is drawn natively on Windows
+            # and would stay light in dark mode.
+            scrollbar = ttk.Scrollbar(dialog, orient="vertical", command=canvas.yview)
             scrollable_frame = tk.Frame(canvas)
 
             scrollable_frame.bind(
@@ -435,7 +439,8 @@ class DuplicateScanMixin:
                 name_label = tk.Label(info_frame, text=filename, font=("Arial", 9, "bold"), anchor=tk.W)
                 name_label.pack(anchor=tk.W)
 
-                hosts_label = tk.Label(info_frame, text=" | ".join(host_notes), font=("Arial", 8), fg="gray", anchor=tk.W)
+                hosts_label = tk.Label(info_frame, text=" | ".join(host_notes), font=("Arial", 8), anchor=tk.W)
+                theme.set_role(hosts_label, "muted")
                 hosts_label.pack(anchor=tk.W)
 
                 # Action dropdown
@@ -503,8 +508,12 @@ class DuplicateScanMixin:
             tk.Button(apply_frame, text="Upload All Again", command=lambda: apply_to_all("upload_again"), width=20).pack(pady=3)
 
             # Confirm and Cancel buttons
-            tk.Button(button_frame, text="Confirm Choices", command=on_confirm, width=20, bg="lightblue", font=("Arial", 10, "bold")).pack(pady=5)
-            tk.Button(button_frame, text="Cancel", command=on_cancel, width=20, bg="lightcoral", font=("Arial", 10, "bold")).pack(pady=5)
+            confirm_btn = tk.Button(button_frame, text="Confirm Choices", command=on_confirm, width=20, font=("Arial", 10, "bold"))
+            theme.set_role(confirm_btn, "accent_button")
+            confirm_btn.pack(pady=5)
+            cancel_btn = tk.Button(button_frame, text="Cancel", command=on_cancel, width=20, font=("Arial", 10, "bold"))
+            theme.set_role(cancel_btn, "danger_button")
+            cancel_btn.pack(pady=5)
 
             dialog.protocol("WM_DELETE_WINDOW", on_cancel)
             dialog.lift()
