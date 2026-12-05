@@ -58,7 +58,9 @@ class HostWorkersMixin:
         try:
             self.log("Connecting to Gofile...", host="gofile")
             self.api = GofileAPI(api_token=self.config.api_token,
-                                 on_rate_limit=self._log_gofile_rate_limit)
+                                 on_rate_limit=self._log_gofile_rate_limit,
+                                 on_upload_retry=lambda message: self.log(
+                                     message, "WARNING", host="gofile"))
 
             account_details = self.api.get_account_details(self.config.account_id)
             self.root_folder_id = account_details.get('rootFolder')

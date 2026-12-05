@@ -109,10 +109,14 @@ The closest region is picked automatically. To pin a region, use its hostname in
 - upload.gofile.io — Automatic (closest region)
 - upload-eu-par.gofile.io — Europe (Paris)
 - upload-na-phx.gofile.io — North America (Phoenix)
+- upload-na-nyc.gofile.io — North America (New York City)
 - upload-ap-sgp.gofile.io — Asia Pacific (Singapore)
 - upload-ap-hkg.gofile.io — Asia Pacific (Hong Kong)
 - upload-ap-tyo.gofile.io — Asia Pacific (Tokyo)
+- upload-ap-syd.gofile.io — Asia Pacific (Sydney)
 - upload-sa-sao.gofile.io — South America (São Paulo)
+
+There is no "best server" lookup endpoint: the old `GET /servers` now answers `noServer` with empty lists. upload.gofile.io itself is the automatic choice.
 
 Example request:
 ```

@@ -14,6 +14,7 @@ from requests_toolbelt import MultipartEncoder
 
 from upload_common import (
     BACKOFF_BASE_SECONDS,
+    UPLOAD_RETRY_DELAY,
     ProgressCallback,
     ProgressTrackingFile,
 )
@@ -35,6 +36,14 @@ class RateLimitException(GofileAPIError):
     """Exception raised when API rate limit is exceeded."""
 
 
+class _UploadCutOff(Exception):
+    """An upload connection dropped before the whole file was sent."""
+
+    def __init__(self, error: Exception):
+        super().__init__(str(error))
+        self.error = error
+
+
 class GofileAPI:
     """Client for interacting with the Gofile API."""
 
@@ -47,15 +56,25 @@ class GofileAPI:
         'auto': 'https://upload.gofile.io',
         'eu-par': 'https://upload-eu-par.gofile.io',
         'na-phx': 'https://upload-na-phx.gofile.io',
+        'na-nyc': 'https://upload-na-nyc.gofile.io',
         'ap-sgp': 'https://upload-ap-sgp.gofile.io',
         'ap-hkg': 'https://upload-ap-hkg.gofile.io',
         'ap-tyo': 'https://upload-ap-tyo.gofile.io',
+        'ap-syd': 'https://upload-ap-syd.gofile.io',
         'sa-sao': 'https://upload-sa-sao.gofile.io',
     }
 
+    # Tried in order when an upload is cut off mid-send. On 2026-12-05
+    # upload.gofile.io round-robined between the na-nyc server and
+    # 23.237.53.186, which belongs to no published region and aborted every
+    # upload ~30s in. A retry must reach a different server, so the regional
+    # hostnames are used: na-nyc (nearest, without the bad server) first.
+    UPLOAD_FALLBACK_REGIONS = ('na-nyc', 'na-phx', 'eu-par')
+
     def __init__(self, api_token: Optional[str] = None, timeout: int = 30,
                  upload_stall_timeout: int = 120,
-                 on_rate_limit: Optional[Callable[[int, int, int], None]] = None):
+                 on_rate_limit: Optional[Callable[[int, int, int], None]] = None,
+                 on_upload_retry: Optional[Callable[[str], None]] = None):
         """
         Initialize the Gofile API client.
 
@@ -66,11 +85,14 @@ class GofileAPI:
             on_rate_limit: Called as (wait_seconds, retry_number, max_retries)
                 before each backoff wait. Without it the notice is printed,
                 which a windowed build (no console) silently discards.
+            on_upload_retry: Called with a message when an upload that was
+                cut off is retried on another server.
         """
         self.api_token = api_token
         self.timeout = timeout
         self.upload_stall_timeout = upload_stall_timeout
         self.on_rate_limit = on_rate_limit
+        self.on_upload_retry = on_upload_retry
         self.session = requests.Session()
         if api_token:
             self.session.headers.update({
@@ -201,18 +223,50 @@ class GofileAPI:
         Returns:
             Dictionary containing upload response with file information
         """
-        upload_url = self.UPLOAD_REGIONS.get(region, self.BASE_UPLOAD_URL)
-        url = f"{upload_url}/uploadfile"
-
         file_path_obj = Path(file_path)
         if not file_path_obj.exists():
             raise FileNotFoundError(f"File not found: {file_path}")
         if not file_path_obj.is_file():
             raise ValueError(f"Path is not a file: {file_path}")
 
+        regions = [region] + [r for r in self.UPLOAD_FALLBACK_REGIONS
+                              if r != region]
+        for attempt, attempt_region in enumerate(regions):
+            try:
+                return self._upload_once(file_path_obj, folder_id,
+                                         attempt_region, progress_callback)
+            except _UploadCutOff as cut:
+                # Only a send cut off before the whole file went out is
+                # retried: the server cannot have stored an incomplete body,
+                # so the retry cannot leave a duplicate behind.
+                if attempt == len(regions) - 1:
+                    raise cut.error
+                message = (f"Upload cut off by the {attempt_region} server "
+                           f"({cut.error}) - retrying on "
+                           f"{regions[attempt + 1]}")
+                if self.on_upload_retry:
+                    self.on_upload_retry(message)
+                else:
+                    print(f"⚠ {message}")
+                time.sleep(UPLOAD_RETRY_DELAY)
+
+        raise AssertionError("unreachable")
+
+    def _upload_once(self, file_path_obj: Path, folder_id: Optional[str],
+                     region: str,
+                     progress_callback: Optional[ProgressCallback]
+                     ) -> Dict[str, Any]:
+        """
+        Send one upload attempt to the given region's server.
+
+        Raises _UploadCutOff if the connection drops before the whole file
+        was read into the request; any other failure propagates as is.
+        """
+        upload_url = self.UPLOAD_REGIONS.get(region, self.BASE_UPLOAD_URL)
+        url = f"{upload_url}/uploadfile"
         total_size = file_path_obj.stat().st_size
 
-        with open(file_path, 'rb') as f:
+        with open(file_path_obj, 'rb') as f:
             tracked = ProgressTrackingFile(
                 f, self.upload_stall_timeout, progress_callback, total_size
             )
@@ -233,11 +287,16 @@ class GofileAPI:
             # fraction of line speed and aborted busy sends mid-upload.
             # ProgressTrackingFile's stall check is the guard against a dead
             # upload.
-            response = self.session.post(
-                url, data=encoder,
-                headers={'Content-Type': encoder.content_type},
-                timeout=None
-            )
+            try:
+                response = self.session.post(
+                    url, data=encoder,
+                    headers={'Content-Type': encoder.content_type},
+                    timeout=None
+                )
+            except requests.exceptions.ConnectionError as e:
+                if tracked.bytes_read < total_size:
+                    raise _UploadCutOff(e) from e
+                raise
             return self._handle_response(response)
 
     # ===== FOLDER OPERATIONS =====
