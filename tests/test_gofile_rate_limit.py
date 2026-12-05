@@ -160,7 +160,27 @@ class ScanListingTests(unittest.TestCase):
             ["com.a-1.0-release.apk", "com.a-2.0-release.apk"])
         self.assertEqual(self.app.api.calls, ["parent1"])
         self.assertEqual(found["com.a-1.0-release.apk"]["gofile"]["file_id"], "f1")
-        self.assertIsNone(found["com.a-2.0-release.apk"]["gofile"]["file_id"])
+        # ver2 is empty, as a failed upload leaves it: not a duplicate.
+        self.assertNotIn("com.a-2.0-release.apk", found)
+
+    def test_renamed_file_in_version_folder_is_a_duplicate(self) -> None:
+        """Same version under another name still counts, but Overwrite
+        must not be pointed at a file with a different name."""
+        api = _CountingGofileAPI(nest_files=True)
+        original = api.get_content
+
+        def with_renamed(content_id, max_depth=None):
+            listing = original(content_id, max_depth)
+            if content_id == "parent1":
+                listing["children"]["ver2"]["children"] = {
+                    "f2": {"type": "file", "name": "com.a-2.0-renamed.apk"}}
+            return listing
+
+        api.get_content = with_renamed
+        self.app.api = api
+        found = self.app._batch_scan_duplicates(["com.a-2.0-release.apk"])
+        self.assertEqual(found["com.a-2.0-release.apk"]["gofile"],
+                         {"folder_id": "ver2", "file_id": None})
 
     def test_rate_limited_check_is_reported_not_hidden(self) -> None:
         """A failed lookup must reach the dialog, not read as 'no dup'."""

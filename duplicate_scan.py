@@ -74,6 +74,39 @@ class DuplicateScanMixin:
             listing_cache[key] = contents
         return contents
 
+    @staticmethod
+    def _version_folder_duplicate(
+        version_id: Optional[str], file_names: Dict[str, str], filename: str,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Decide whether a version folder's contents make a duplicate.
+
+        Only files count: a failed upload leaves its version folder behind
+        empty, and counting that folder made every retry of a failed file
+        default to Skip. Any file counts, not just a same-named one, since
+        it is the same package and version (e.g. a renamed APK); but only a
+        same-named file is given as file_id, the one Overwrite deletes.
+
+        Parameters
+        ----------
+        version_id : Optional[str]
+            The version folder's id, if it exists.
+        file_names : Dict[str, str]
+            File id -> file name for the files in the version folder.
+        filename : str
+            Name of the file being uploaded.
+
+        Returns
+        -------
+        Optional[Dict[str, Any]]
+            The host's duplicate entry, or None when there is no duplicate.
+        """
+        if not file_names:
+            return None
+        file_id = next((fid for fid, name in file_names.items()
+                        if name == filename), None)
+        return {'folder_id': version_id, 'file_id': file_id}
+
     def _detect_duplicates(
         self,
         file_path: str,
@@ -100,7 +133,7 @@ class DuplicateScanMixin:
         if self.gofile_enabled and self.gofile_enabled.get() and self.api and self.root_folder_id:
             folder_id = self.folder_structure.get(package)
             version_id = None
-            file_id = None
+            file_names: Dict[str, str] = {}
             try:
                 if folder_id:
                     # max_depth=2 nests each version folder's files in the
@@ -122,12 +155,13 @@ class DuplicateScanMixin:
                             files = self._cached_listing(
                                 'gofile', self.api, version_id,
                                 listing_cache).get('children', {})
-                        for cid, cdata in files.items():
-                            if cdata.get('type') == 'file' and cdata.get('name') == filename:
-                                file_id = cid
-                                break
-                if version_id or file_id:
-                    results['gofile'] = {'folder_id': version_id, 'file_id': file_id}
+                        file_names = {cid: cdata.get('name')
+                                      for cid, cdata in files.items()
+                                      if cdata.get('type') == 'file'}
+                found = self._version_folder_duplicate(
+                    version_id, file_names, filename)
+                if found:
+                    results['gofile'] = found
             except GofileAPIError as e:
                 # General too: the Gofile pane is cleared when the queue
                 # starts, which erased this before it could be read.
@@ -137,14 +171,17 @@ class DuplicateScanMixin:
                 results['gofile'] = {'folder_id': version_id, 'file_id': None,
                                      'check_failed': True}
             except (RuntimeError, KeyError, ValueError, OSError, IOError):
+                # The folder was found but its files could not be read:
+                # say so instead of guessing either way.
                 if version_id:
-                    results['gofile'] = {'folder_id': version_id, 'file_id': None}
+                    results['gofile'] = {'folder_id': version_id, 'file_id': None,
+                                         'check_failed': True}
 
         # Buzzheavier
         if self.buzzheavier_enabled and self.buzzheavier_enabled.get() and self.buzzheavier_api and self.buzzheavier_root_folder_id:
             parent_id = self.buzzheavier_folder_structure.get(package)
             version_id = None
-            file_id = None
+            file_names = {}
             try:
                 if parent_id:
                     parent_contents = self._cached_listing(
@@ -161,11 +198,13 @@ class DuplicateScanMixin:
                             'buzzheavier', self.buzzheavier_api, version_id,
                             listing_cache)
                         v_children = v_contents.get('children', [])
-                        existing_file = next((c for c in v_children if not c.get('isDirectory') and c.get('name') == filename), None)
-                        if existing_file:
-                            file_id = existing_file.get('id')
-                if version_id or file_id:
-                    results['buzzheavier'] = {'folder_id': version_id, 'file_id': file_id}
+                        file_names = {c.get('id'): c.get('name')
+                                      for c in v_children
+                                      if not c.get('isDirectory')}
+                found = self._version_folder_duplicate(
+                    version_id, file_names, filename)
+                if found:
+                    results['buzzheavier'] = found
             except (RuntimeError, KeyError, ValueError, OSError, IOError):
                 pass
 
