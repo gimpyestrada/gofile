@@ -16,7 +16,7 @@ from collections import deque
 from urllib.parse import urlparse
 from tkinter import ttk, messagebox
 from datetime import datetime
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 import threading
 from PIL import Image, UnidentifiedImageError
 import pystray
@@ -1157,7 +1157,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
                     f"{hosts(attempted)} (check logs)")
         return "ERROR", f"Upload failed on all {attempted} attempted {hosts(attempted)}"
 
-    def upload_file(self, file_path: str) -> None:
+    def upload_file(self, file_path: str) -> Set[str]:
         """
         Upload an APK file to all enabled hosts in parallel.
 
@@ -1169,6 +1169,13 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
         ----------
         file_path : str
             The full path to the APK file to upload.
+
+        Returns
+        -------
+        Set[str]
+            Hosts the upload was attempted on and failed. Empty when nothing
+            failed, or when the file itself was unusable (missing,
+            unparseable), since retrying could not fix that.
         """
         self.update_status("Processing...")
         self.last_upload_status = {
@@ -1330,7 +1337,13 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
 
             def upload_apkadmin():
                 nonlocal apkadmin_link, apkadmin_state
-                if self.apkadmin_enabled and not self.apkadmin_enabled.get():
+                # Apkadmin has no duplicate scan, but a retry of failed
+                # uploads marks hosts that already succeeded as skip.
+                if 'apkadmin' in hosts_to_skip:
+                    self.log("Apkadmin upload skipped (already uploaded)", "WARNING", host="apkadmin")
+                    apkadmin_state = 'skipped'
+                    self.log("-" * 25, host="apkadmin")
+                elif self.apkadmin_enabled and not self.apkadmin_enabled.get():
                     self.log("Apkadmin upload skipped (disabled)", "WARNING", host="apkadmin")
                     apkadmin_state = 'skipped'
                     self.log("-" * 25, host="apkadmin")
@@ -1386,12 +1399,21 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             self.log(status_line, level, host="general")
             self.log(summary, level, host="general")
             self.log("=" * 50, host="general")
-            
+
             self.update_status("Ready - Drop APK file here")
+
+            states = {
+                "gofile": gofile_state,
+                "buzzheavier": buzzheavier_state,
+                "pixeldrain": pixeldrain_state,
+                "apkadmin": apkadmin_state,
+            }
+            return {host for host, state in states.items() if state == 'failed'}
 
         except (OSError, IOError, RuntimeError) as e:
             self.log(f"Upload failed: {e}", "ERROR", host="general")
             self.update_status("Ready - Drop APK file here")
+        return set()
 
     def browse_file(self) -> None:
         """Open file dialog to browse for APK file."""
@@ -1516,6 +1538,8 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
         batch_cleared = False
         total_files = 0
         processed_files = 0
+        failed_uploads: Dict[str, Set[str]] = {}
+        completed = False
 
         try:
             while True:
@@ -1546,16 +1570,70 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
 
                 processed_files += 1
                 self.log(f"Processing file {processed_files} of {total_files}", "INFO", host="general")
-                self.upload_file(next_file)
-            
+                failed_hosts = self.upload_file(next_file)
+                if failed_hosts:
+                    failed_uploads[next_file] = failed_hosts
+
             # Clear duplicate state after releasing lock
             self._clear_duplicate_state()
             self.log("Upload queue complete", "SUCCESS", host="general")
-            
+            completed = True
+
         finally:
             with self.queue_lock:
                 self.queue_processing = False
                 self.abort_uploading = False
+
+        # Offered only once the worker has fully stopped, so a "Yes" starts
+        # a fresh worker instead of appending to a queue nobody is draining.
+        if completed and failed_uploads:
+            self._offer_retry_failed(failed_uploads)
+
+    def _offer_retry_failed(self, failed_uploads: Dict[str, Set[str]]) -> None:
+        """
+        Ask whether to re-queue the files that failed during the batch.
+
+        Asked once at the end rather than after each failure, so an
+        unattended batch never stalls on a dialog. Each retried file goes
+        only to the hosts it failed on: the others are marked skip, so a
+        host that already has the file never gets a second copy.
+
+        Parameters
+        ----------
+        failed_uploads : Dict[str, Set[str]]
+            File path -> hosts that file failed on.
+        """
+        count = len(failed_uploads)
+        self.log(f"{count} file(s) failed to upload", "WARNING", host="general")
+        for path, hosts in failed_uploads.items():
+            names = ", ".join(sorted(h.capitalize() for h in hosts))
+            self.log(f"  {os.path.basename(path)} ({names})", "WARNING", host="general")
+
+        def ask() -> None:
+            if not messagebox.askyesno(
+                "Retry Failed Uploads",
+                f"{count} file(s) failed to upload.\n\n"
+                "Retry them now? Each file is retried only on the hosts "
+                "it failed on.",
+            ):
+                self.log("Failed uploads not retried", "INFO", host="general")
+                return
+            self._requeue_failed(failed_uploads)
+
+        self._run_on_gui_thread(ask)
+
+    def _requeue_failed(self, failed_uploads: Dict[str, Set[str]]) -> None:
+        """Queue failed files again, skipping hosts that already have them."""
+        all_hosts = {"gofile", "buzzheavier", "pixeldrain", "apkadmin"}
+        with self.queue_lock:
+            for path, hosts in failed_uploads.items():
+                self.duplicate_decisions[path] = {
+                    host: "skip" for host in all_hosts - hosts}
+                # Already decided: no second duplicate scan, whose dialog
+                # would ask about the copies this batch just uploaded.
+                self.scanned_files.add(path)
+        self.log(f"Retrying {len(failed_uploads)} failed file(s)", "INFO", host="general")
+        self._enqueue_files(list(failed_uploads))
 
     def on_drop(self, event) -> None:
         """Handle file drop event."""
