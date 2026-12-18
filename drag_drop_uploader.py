@@ -106,6 +106,10 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
         # Duplicate checking state
         self.duplicate_decisions = {}  # {file_path: {'gofile': action, 'buzzheavier': action, 'pixeldrain': action, 'apkadmin': action}}
         self.scanned_files = set()  # Track which files have been scanned for duplicates
+        # Links each file got, per host, so a retry of its failed hosts can
+        # keep showing the links of the hosts that already succeeded.
+        self.uploaded_links: Dict[str, Dict[str, str]] = {}
+        self.retrying_files: Set[str] = set()  # Queued by "Retry failed uploads"
         self.scan_progress_window = None
         self.scan_status_label = None
         self.scan_file_label = None
@@ -1185,7 +1189,14 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             "apkadmin": None,
         }
 
+        # Keyed by the path as queued, which is what a retry re-queues.
+        queued_path = file_path
+        retrying = queued_path in self.retrying_files
+        self.retrying_files.discard(queued_path)
+
         self._clear_link_entries()
+        if retrying:
+            self._restore_link_entries(self.uploaded_links.get(queued_path, {}))
 
         try:
             file_path = file_path.strip()
@@ -1367,6 +1378,19 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             buzzheavier_thread.join()
             pixeldrain_thread.join()
             apkadmin_thread.join()
+
+            new_links = {
+                host: link for host, link in (
+                    ("gofile", gofile_link),
+                    ("buzzheavier", buzzheavier_link),
+                    ("pixeldrain", pixeldrain_link),
+                    ("apkadmin", apkadmin_link),
+                ) if link
+            }
+            # A retry adds to the links the first attempt got.
+            links = dict(self.uploaded_links.get(queued_path, {})) if retrying else {}
+            links.update(new_links)
+            self.uploaded_links[queued_path] = links
 
             self.last_upload_status = {
                 "gofile": bool(gofile_link) if (self.gofile_enabled and self.gofile_enabled.get()) else None,
@@ -1565,7 +1589,10 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
                     next_file = self.upload_queue.popleft()
 
                 if not batch_cleared and self.root:
-                    self._run_on_gui_thread(self.clear_all)
+                    # A retry continues the batch before it: wiping the
+                    # links and logs would lose the hosts that succeeded.
+                    if next_file not in self.retrying_files:
+                        self._run_on_gui_thread(self.clear_all)
                     batch_cleared = True
 
                 processed_files += 1
@@ -1632,6 +1659,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
                 # Already decided: no second duplicate scan, whose dialog
                 # would ask about the copies this batch just uploaded.
                 self.scanned_files.add(path)
+                self.retrying_files.add(path)
         self.log(f"Retrying {len(failed_uploads)} failed file(s)", "INFO", host="general")
         self._enqueue_files(list(failed_uploads))
 
@@ -1755,6 +1783,20 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
                 lambda: [e.delete(0, tk.END) for e in present]
             )
 
+    def _restore_link_entries(self, links: Dict[str, str]) -> None:
+        """Put saved host links back in their entries. Any thread."""
+        entries = {
+            "gofile": self.gofile_link_entry,
+            "buzzheavier": self.buzzheavier_link_entry,
+            "pixeldrain": self.pixeldrain_link_entry,
+            "apkadmin": self.apkadmin_link_entry,
+        }
+        pairs = [(entries[h], link) for h, link in links.items() if entries.get(h)]
+        if pairs:
+            self._run_on_gui_thread(
+                lambda: [self._update_link_entry(e, link) for e, link in pairs]
+            )
+
     def update_file_info(self, file_path: str) -> None:
         """Update file info display with current file name and size."""
         if not self.file_name_label or not self.file_size_label:
@@ -1840,7 +1882,8 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             self.abort_uploading = True
             queue_size = len(self.upload_queue)
             self.upload_queue.clear()
-        
+            self.retrying_files.clear()
+
         if queue_size > 0:
             self.log(f"Cleared {queue_size} pending file(s) from queue", "WARNING")
         

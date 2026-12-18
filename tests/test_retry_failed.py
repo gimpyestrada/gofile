@@ -79,6 +79,58 @@ class RetryFailedTests(unittest.TestCase):
         self.assertEqual(seen, [{"buzzheavier": "skip", "pixeldrain": "skip",
                                  "apkadmin": "skip"}])
 
+    def test_retry_batch_does_not_clear_links(self) -> None:
+        """A retry continues the batch: clear_all must not run."""
+        self.app.root = mock.Mock()
+        self.app.clear_all = mock.Mock()
+        self.app.retrying_files.add("bad.apk")
+        self._run_queue({"bad.apk": set()})
+        self.app.clear_all.assert_not_called()
+
+    def test_fresh_batch_still_clears_links(self) -> None:
+        self.app.root = mock.Mock()
+        self.app.clear_all = mock.Mock()
+        self._run_queue({"new.apk": set()})
+        self.app.clear_all.assert_called_once()
+
+    def test_retry_restores_links_of_hosts_that_succeeded(self) -> None:
+        """Through the real upload_file: skipped hosts keep their links."""
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        path = os.path.join(directory, "com.a-1.0-release.apk")
+        with open(path, "wb") as handle:
+            handle.write(b"apk")
+
+        entries = {}
+        for host in ("gofile", "buzzheavier", "pixeldrain", "apkadmin"):
+            entry = mock.Mock()
+            entries[host] = entry
+            setattr(self.app, f"{host}_link_entry", entry)
+        self.app.update_file_info = lambda p: None
+        self.app.update_status = lambda s: None
+        self.app.uploaded_links[path] = {
+            "buzzheavier": "https://bh/1", "pixeldrain": "https://pd/1",
+            "apkadmin": "https://ak/1"}
+        self.app.api = self.app.root_folder_id = "x"
+        self.app.buzzheavier_api = self.app.pixeldrain_api = None
+        self.app.apkadmin_api = None
+        self.app._upload_to_gofile = lambda *a: "https://gf/1"
+        self.app._requeue_failed = lambda f: None  # unused here
+        self.app.duplicate_decisions[path] = {
+            "buzzheavier": "skip", "pixeldrain": "skip", "apkadmin": "skip"}
+        self.app.retrying_files.add(path)
+
+        failed = self.app.upload_file(path)
+
+        self.assertEqual(failed, set())
+        entries["buzzheavier"].insert.assert_called_with(0, "https://bh/1")
+        entries["pixeldrain"].insert.assert_called_with(0, "https://pd/1")
+        entries["apkadmin"].insert.assert_called_with(0, "https://ak/1")
+        self.assertEqual(self.app.uploaded_links[path], {
+            "gofile": "https://gf/1", "buzzheavier": "https://bh/1",
+            "pixeldrain": "https://pd/1", "apkadmin": "https://ak/1"})
+        self.assertNotIn(path, self.app.retrying_files)
+
     def test_no_leaves_queue_alone(self) -> None:
         self.app._enqueue_files = mock.Mock()
         with mock.patch.object(drag_drop_uploader.messagebox, "askyesno",
