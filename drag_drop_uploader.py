@@ -28,6 +28,7 @@ from apk_naming import (
     normalize_version_folder_name,
     parse_apk_filename,
 )
+from batch_eta import BatchEta
 from duplicate_scan import DuplicateScanMixin
 from host_workers import HostWorkersMixin
 from widgets import ThemedScrolledText, Tooltip
@@ -51,6 +52,9 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
 
     # How often the main thread drains GUI updates queued by worker threads.
     GUI_QUEUE_POLL_MS = 50
+
+    # How often the batch's time-remaining line is refreshed.
+    ETA_REFRESH_MS = 1000
 
     PROGRESS_BAR_WIDTH = 110
 
@@ -102,7 +106,8 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
         self.queue_processing = False
         self.queue_thread = None
         self.abort_uploading = False
-        
+        self.batch_eta = BatchEta()
+
         # Duplicate checking state
         self.duplicate_decisions = {}  # {file_path: {'gofile': action, 'buzzheavier': action, 'pixeldrain': action, 'apkadmin': action}}
         self.scanned_files = set()  # Track which files have been scanned for duplicates
@@ -137,6 +142,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
         self.apkadmin_log_text = None
         self.general_log_text = None
         self.status_label = None
+        self.eta_label = None
         self.gofile_status_label = None
         self.buzzheavier_status_label = None
         self.pixeldrain_status_label = None
@@ -406,6 +412,11 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             self._run_on_gui_thread(
                 lambda: self.status_label.config(text=message)
             )
+
+    def _refresh_eta(self) -> None:
+        """Show the batch's estimated time left, then reschedule itself."""
+        self.eta_label.config(text=self.batch_eta.describe())
+        self.root.after(self.ETA_REFRESH_MS, self._refresh_eta)
 
     def save_host_settings(self) -> None:
         """Save enabled host settings to config.json."""
@@ -1019,6 +1030,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
         last_percent = [-1]
 
         def report(bytes_sent: int, total_size: Optional[int]) -> None:
+            self.batch_eta.record(host, bytes_sent)
             if not total_size:
                 return
 
@@ -1362,11 +1374,19 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
                     apkadmin_link = self._upload_to_apkadmin(file_path, package, version, full_name)
                     apkadmin_state = 'success' if apkadmin_link else 'failed'
 
+            def run_host(host, upload):
+                try:
+                    upload()
+                finally:
+                    # Skipped and failed hosts too, so the time estimate
+                    # stops waiting for them.
+                    self.batch_eta.finish_host(host)
+
             # Start parallel uploads
-            gofile_thread = threading.Thread(target=upload_gofile)
-            buzzheavier_thread = threading.Thread(target=upload_buzzheavier)
-            pixeldrain_thread = threading.Thread(target=upload_pixeldrain)
-            apkadmin_thread = threading.Thread(target=upload_apkadmin)
+            gofile_thread = threading.Thread(target=run_host, args=("gofile", upload_gofile))
+            buzzheavier_thread = threading.Thread(target=run_host, args=("buzzheavier", upload_buzzheavier))
+            pixeldrain_thread = threading.Thread(target=run_host, args=("pixeldrain", upload_pixeldrain))
+            apkadmin_thread = threading.Thread(target=run_host, args=("apkadmin", upload_apkadmin))
 
             gofile_thread.start()
             buzzheavier_thread.start()
@@ -1557,10 +1577,33 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
                 return
         self.log("Duplicate scan complete, starting uploads", "INFO", host="general")
 
+    def _needs_upload(self, file_path: str) -> bool:
+        """Return whether any enabled host is not marked skip for a file."""
+        decisions = self.duplicate_decisions.get(file_path, {})
+        toggles = {
+            "gofile": self.gofile_enabled,
+            "buzzheavier": self.buzzheavier_enabled,
+            "pixeldrain": self.pixeldrain_enabled,
+            "apkadmin": self.apkadmin_enabled,
+        }
+        # A toggle is None until the GUI is built; upload_file treats that
+        # as enabled, so this does too.
+        return any(
+            decisions.get(host) != "skip" and (toggle is None or toggle.get())
+            for host, toggle in toggles.items()
+        )
+
+    @staticmethod
+    def _file_size(file_path: str) -> int:
+        """Return a file's size in bytes, or 0 if it cannot be read."""
+        try:
+            return os.path.getsize(file_path)
+        except OSError:
+            return 0
+
     def _process_upload_queue(self) -> None:
         """Drain the upload queue one file at a time."""
         batch_cleared = False
-        total_files = 0
         processed_files = 0
         failed_uploads: Dict[str, Set[str]] = {}
         completed = False
@@ -1573,10 +1616,6 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
                 self._wait_for_duplicate_scan()
 
                 with self.queue_lock:
-                    # Counted after the wait so files the dialog's Cancel
-                    # removed are not included.
-                    total_files = max(total_files,
-                                      processed_files + len(self.upload_queue))
                     if self.abort_uploading:
                         self.queue_processing = False
                         self.log("Upload aborted by user", "WARNING", host="general")
@@ -1587,6 +1626,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
                         # Don't call _clear_duplicate_state here - it will deadlock on queue_lock
                         break
                     next_file = self.upload_queue.popleft()
+                    remaining_files = list(self.upload_queue)
 
                 if not batch_cleared and self.root:
                     # A retry continues the batch before it: wiping the
@@ -1595,9 +1635,21 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
                         self._run_on_gui_thread(self.clear_all)
                     batch_cleared = True
 
-                processed_files += 1
-                self.log(f"Processing file {processed_files} of {total_files}", "INFO", host="general")
+                # Counted outside queue_lock: reading the host toggles waits
+                # on the GUI thread, which may itself be waiting for the lock.
+                if self._needs_upload(next_file):
+                    processed_files += 1
+                    pending_files = [
+                        f for f in remaining_files if self._needs_upload(f)]
+                    total_files = processed_files + len(pending_files)
+                    self.log(f"Processing file {processed_files} of {total_files}", "INFO", host="general")
+                    self.batch_eta.start_file(
+                        self._file_size(next_file),
+                        sum(map(self._file_size, pending_files)),
+                        processed_files, total_files)
                 failed_hosts = self.upload_file(next_file)
+                self.batch_eta.finish_file(
+                    uploaded=any(self.last_upload_status.values()))
                 if failed_hosts:
                     failed_uploads[next_file] = failed_hosts
 
@@ -1607,6 +1659,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             completed = True
 
         finally:
+            self.batch_eta.reset()
             with self.queue_lock:
                 self.queue_processing = False
                 self.abort_uploading = False
@@ -1883,6 +1936,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             queue_size = len(self.upload_queue)
             self.upload_queue.clear()
             self.retrying_files.clear()
+        self.batch_eta.reset()
 
         if queue_size > 0:
             self.log(f"Cleared {queue_size} pending file(s) from queue", "WARNING")
@@ -1992,10 +2046,20 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
             )
             self.status_label.grid(row=1, column=0)
 
+            self.eta_label = ttk.Label(
+                self.drop_frame,
+                text="",
+                font=('Arial', 10, 'bold'),
+                anchor=tk.CENTER,
+                cursor="hand2"
+            )
+            self.eta_label.grid(row=2, column=0, pady=(5, 0))
+
             # Make drop zone clickable
             self.drop_frame.bind("<Button-1>", lambda e: self.browse_file())
             drop_label.bind("<Button-1>", lambda e: self.browse_file())
             self.status_label.bind("<Button-1>", lambda e: self.browse_file())
+            self.eta_label.bind("<Button-1>", lambda e: self.browse_file())
 
             # Enable drag and drop on drop frame
             self.register_drop_target(self.drop_frame, DND_FILES)
@@ -2295,6 +2359,7 @@ class DragDropUploader(HostWorkersMixin, DuplicateScanMixin):
 
             # Start draining worker-thread GUI updates before any thread runs
             self.root.after(self.GUI_QUEUE_POLL_MS, self._pump_gui_queue)
+            self._refresh_eta()
 
             # Initialize API in separate thread
             init_thread = threading.Thread(target=self.initialize_api)

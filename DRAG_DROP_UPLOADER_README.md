@@ -20,6 +20,7 @@ A powerful GUI application that lets you drag and drop APK files to automaticall
 - ⚡ **Colored Status Indicators**: Text indicators (✓ success, ✗ failure, ⟳ uploading) for each host
 - 🔄 **Individual Retry**: Retry failed uploads on any host independently
 - 🚀 **Upload Speed Display**: Shows transfer speed in MB/s and Mbps for each host
+- ⏱️ **Batch Time Estimate**: Shows roughly how long the whole queue has left and when it should finish
 - 💾 **Smart Caching**: Remembers folder structure for Gofile and Buzzheavier
 - 👁️ **Dynamic Visibility**: Only shows logs and links for enabled hosts
 
